@@ -1,5 +1,8 @@
 # CHIP-8 Emulator
 
+[![CI](https://github.com/Ghostalex07/chip-8/actions/workflows/ci.yml/badge.svg)](https://github.com/Ghostalex07/chip-8/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A CHIP-8 emulator written in C99 with SDL2. A learning project: the
 machine logic lives in `src/chip8.c` and does not depend on SDL, so the
 core can be tested headless.
@@ -11,8 +14,12 @@ core can be tested headless.
 - Full CHIP-8 instruction set (34 opcodes), built warning-free with
   `-std=c99 -Wall -Wextra -pedantic`
 - The five original COSMAC VIP quirks, switchable at runtime
+- Optional CHIP-48 / SUPER-CHIP extensions (`--schip`): 128×64 hires
+  mode, 16×16 sprites, scrolling, big font, HP48 flags and `00FD` exit
 - 440 Hz square-wave audio while a ROM's sound timer runs
 - Hex keypad mapped positionally over a QWERTY keyboard
+- Fullscreen, pause and mute controls; resizable window with integer
+  scaling
 - Headless test harness that verifies the core against the
   [Timendus chip-8-test-suite](https://github.com/Timendus/chip8-test-suite)
 - An original bundled mini-game, `games/catch.ch8`, assembled from
@@ -42,19 +49,32 @@ make clean
 ## Run
 
 ```sh
-./chip8 <rom_path> [--cycles N] [--scale N] [quirk flags]
+./chip8 <rom_path> [options]
 ```
 
 | Option        | Description                                               | Default |
 |---------------|-----------------------------------------------------------|---------|
 | `--cycles N`  | Instructions executed per frame (N × 60 = CPU Hz)         | 10 (~600 Hz) |
-| `--scale N`   | Window pixels per CHIP-8 pixel                            | 10 (640×320 window) |
+| `--scale N`   | Window pixels per lores CHIP-8 pixel (minimum 2)          | 10 (640×320 window) |
+| `--schip`     | Enable the CHIP-48 / SUPER-CHIP extensions                | off |
+| `--frames N`  | Render N frames and exit (headless smoke test)            | run forever |
+| `--help`      | Show usage and exit                                       | — |
+| `--version`   | Show the version and exit                                 | — |
 
 Example:
 
 ```sh
 ./chip8 roms/IBM_Logo.ch8 --cycles 10 --scale 12
 ```
+
+### Controls
+
+| Key                  | Action                       |
+|----------------------|------------------------------|
+| `F11` / `Alt+Enter`  | Toggle fullscreen            |
+| `Space`              | Pause / resume               |
+| `M`                  | Mute / unmute                |
+| `Esc`                | Quit (or close the window)   |
 
 ### Quirk flags
 
@@ -70,6 +90,41 @@ with:
 | `--no-shift-vy` | `8XY6`/`8XYE` shift `VX` in place         |
 | `--jump-vx`     | `BNNN` jumps to `NNN+VX` instead of `NNN+V0` |
 
+## SUPER-CHIP extensions
+
+Pass `--schip` to enable CHIP-48 / SUPER-CHIP. This also selects the
+modern quirk profile described above (no vblank wait, `I` unchanged by
+`FX55`/`FX65`, logic ops leave `VF` alone, shifts use `VX`, `BNNN` uses
+`VX`); any explicit quirk flag still wins, regardless of argument order.
+
+Supported instructions:
+
+| Opcode   | Behavior                                                        |
+|----------|-----------------------------------------------------------------|
+| `00Cn`   | Scroll down by N logical pixels (2N physical in lores)          |
+| `00FB`   | Scroll right by 4 logical pixels (8 physical in lores)          |
+| `00FC`   | Scroll left by 4 logical pixels (8 physical in lores)           |
+| `00FD`   | Exit the emulator                                               |
+| `00FE`   | Switch to 64×32 lores (does not clear the screen)               |
+| `00FF`   | Switch to 128×64 hires (does not clear the screen)              |
+| `DXY0`   | 16×16 sprite in hires; no-op in lores (SUPER-CHIP 1.1)          |
+| `FX30`   | Point `I` at the 10-byte big font glyph for `VX`                |
+| `FX75`   | Store `V0..VX` (up to `V7`) in the HP48 flags registers        |
+| `FX85`   | Load `V0..VX` (up to `V7`) from the HP48 flags registers        |
+
+The framebuffer is physically 128×64; lores mode is drawn as 2×2 blocks,
+so a mode switch keeps existing pixels on screen. Scrolling follows the
+behavior used by Octo and the Timendus suite (lores scrolls of 4 logical
+pixels, `00Cn` of N); the legacy HP48 two-pixel lores scroll is not
+emulated. `DXY0` follows SUPER-CHIP 1.1 (hires only); Octo's low-resolution
+16×16 variant is not implemented. XO-CHIP (bitplanes, audio patterns, long
+`I`) is out of scope.
+
+`FX29` points at the big font when `--schip` is enabled and `VX` is
+`0x10..0x19`; otherwise it uses the small font. `00Cn`, scrolling, big
+font and the flags are no-ops (or unknown opcodes) when `--schip` is off,
+so plain CHIP-8 behavior is unchanged.
+
 ## Key mapping
 
 The CHIP-8 hex keypad on a standard QWERTY keyboard:
@@ -80,8 +135,6 @@ CHIP-8:   1 2 3 C        Keyboard:  1 2 3 4
           7 8 9 E                  A S D F
           A 0 B F                  Z X C V
 ```
-
-`ESC` (or closing the window) exits the emulator.
 
 ## Bundled game: CATCH
 
@@ -107,20 +160,43 @@ No third-party ROMs are included (see `roms/README.md`). Good sources:
   with previews and control notes for each program
 - [Public domain pack](https://archive.org/details/Chip-8RomsThatAreInThePublicDomain)
 
-SCHIP ROMs (`8-scrolling` etc.) will not work: this emulator targets
-plain CHIP-8.
+SUPER-CHIP programs need `--schip`.
 
 ## Tests
 
-The core is verified headless against the Timendus chip-8-test-suite
-(logo rendering, arithmetic flags, quirks, keypad, sound timing):
-
 ```sh
-git clone https://github.com/Timendus/chip8-test-suite
-SUITE_BIN=chip8-test-suite/bin tests/run_tests.sh
+make test
 ```
 
-`run_tests.sh` builds its own harness, runs every test ROM, checks the
-rendered framebuffers for the suite's ok/err markers, plays the bundled
-CATCH game end-to-end (`tests/test_catch.c`), and fails on any
-unexpected stderr output.
+This always runs the bundled tests: `tests/test_errors.c` (error
+handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
+(the CHIP-48/SUPER-CHIP instructions), and `tests/test_catch.c` (plays
+CATCH end to end). If the Timendus suite is available it also runs every
+test ROM and checks the rendered framebuffers for the suite's ok/err
+markers. Without the suite those checks are reported as `SKIP`.
+
+To run the external suite:
+
+```sh
+git clone --branch v4.3 https://github.com/Timendus/chip8-test-suite
+SUITE_BIN=chip8-test-suite/bin REQUIRE_SUITE=1 make test
+```
+
+`SUITE_BIN` may also be a directory of copied `bin/*.ch8` files
+(`tests/roms/`, gitignored). Every harness prints `ok`/`FAIL` lines and
+exits non-zero on failure; the runner also fails on any unexpected
+stderr output. CI runs the build with `-Werror`, the full suite, and the
+harnesses plus an SDL smoke test under AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+## Project layout
+
+- `src/chip8.{c,h}` — SDL-free machine core (memory, opcodes, timers)
+- `src/main.c` — CLI parsing, main loop, frame pacer
+- `src/display.c`, `src/input.c`, `src/audio.c` — SDL2 front end
+- `tests/` — headless harnesses, framebuffer checkers and runner
+- `games/` — CATCH source, assembler and assembled ROM
+
+## License
+
+[MIT](LICENSE) © 2026 Ghostalex07

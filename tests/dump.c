@@ -1,13 +1,20 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "chip8.h"
 
-/* Arnés de verificación: ejecuta N ciclos y vuelca el framebuffer como texto. */
+/* Test harness: runs N cycles and dumps the framebuffer as text.
+ *
+ * Usage: dump <rom> [cycles] [fb_out] [poke_hex] [keymask_hex] [schip]
+ *
+ * The text and fb_out views are the logical 64x32 lores screen (the
+ * physical 128x64 buffer sampled at the top-left pixel of each 2x2 block). */
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <rom> [cycles]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <rom> [cycles] [fb_out] [poke_hex] [keymask_hex] [schip]\n",
+                argv[0]);
         return 1;
     }
     int cycles = 1000;
@@ -23,6 +30,9 @@ int main(int argc, char **argv)
 
     Chip8 c;
     chip8_init(&c);
+    if (argc > 6 && strcmp(argv[6], "1") == 0) {
+        chip8_enable_schip(&c);
+    }
     if (!chip8_load_rom(&c, argv[1])) {
         return 1;
     }
@@ -50,9 +60,11 @@ int main(int argc, char **argv)
     }
 
     int on = 0;
+    uint8_t logical[CHIP8_DISPLAY_WIDTH * CHIP8_DISPLAY_HEIGHT];
     for (int row = 0; row < CHIP8_DISPLAY_HEIGHT; row++) {
         for (int col = 0; col < CHIP8_DISPLAY_WIDTH; col++) {
-            int px = c.display[row * CHIP8_DISPLAY_WIDTH + col];
+            int px = c.display[(row * 2) * CHIP8_SCREEN_WIDTH + col * 2];
+            logical[row * CHIP8_DISPLAY_WIDTH + col] = (uint8_t)px;
             if (px) {
                 on++;
             }
@@ -60,7 +72,7 @@ int main(int argc, char **argv)
         }
         putchar('\n');
     }
-    printf("pixeles encendidos: %d | PC=0x%03X | I=0x%03X\n", on, c.pc, c.i);
+    printf("pixels on: %d | PC=0x%03X | I=0x%03X\n", on, c.pc, c.i);
 
     if (argc > 3) {
         FILE *raw = fopen(argv[3], "wb");
@@ -68,7 +80,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "Could not open output file '%s'\n", argv[3]);
             return 1;
         }
-        if (fwrite(c.display, 1, sizeof(c.display), raw) != sizeof(c.display)) {
+        if (fwrite(logical, 1, sizeof(logical), raw) != sizeof(logical)) {
             fprintf(stderr, "Could not write output file '%s'\n", argv[3]);
             fclose(raw);
             return 1;

@@ -1,5 +1,8 @@
 *.o
 /chip8
 tests/.build/
+tests/roms/
 roms/*
 !roms/README.md
+__pycache__/
+*.pyc

@@ -37,6 +37,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
 bool audio_init(Audio *audio)
 {
     audio->initialized = false;
+    audio->muted = false;
     audio->device = 0;
     audio->phase = 0.0;
     SDL_AtomicSet(&audio->beeping, 0);
@@ -68,7 +69,15 @@ void audio_set_beeping(Audio *audio, bool beeping)
     if (!audio->initialized) {
         return; /* no device opened (see audio_init): nothing is listening */
     }
-    SDL_AtomicSet(&audio->beeping, beeping ? 1 : 0);
+    SDL_AtomicSet(&audio->beeping, (beeping && !audio->muted) ? 1 : 0);
+}
+
+void audio_set_muted(Audio *audio, bool muted)
+{
+    audio->muted = muted;
+    if (muted) {
+        audio_set_beeping(audio, false);
+    }
 }
 
 void audio_close(Audio *audio)

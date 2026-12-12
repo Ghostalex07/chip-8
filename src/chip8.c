@@ -29,11 +29,36 @@ static const uint8_t chip8_font[CHIP8_FONT_SIZE] = {
     0xF0, 0x80, 0xF0, 0x80, 0x80, /* F */
 };
 
+/*
+ * SUPER-CHIP big font: the 16 hexadecimal digits, 8x10 pixels each (10
+ * bytes per digit, one byte per row). Loaded at 0x0A0, immediately after
+ * the small font. FX30 and FX29 (with VX in 0x10-0x19) point here.
+ */
+static const uint8_t chip8_big_font[CHIP8_BIG_FONT_SIZE] = {
+    0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C, /* 0 */
+    0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, /* 1 */
+    0x3C, 0x7E, 0xE7, 0xC3, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xFF, /* 2 */
+    0x3C, 0x7E, 0xE7, 0x03, 0x0E, 0x0E, 0x03, 0xE7, 0x7E, 0x3C, /* 3 */
+    0x06, 0x0E, 0x1E, 0x36, 0x66, 0xC6, 0xFF, 0x06, 0x06, 0x06, /* 4 */
+    0xFF, 0xC0, 0xC0, 0xFC, 0xFE, 0x07, 0x03, 0xE7, 0x7E, 0x3C, /* 5 */
+    0x3C, 0x7E, 0xE7, 0xC0, 0xFC, 0xFE, 0xE7, 0xE7, 0x7E, 0x3C, /* 6 */
+    0xFF, 0xFF, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x30, /* 7 */
+    0x3C, 0x7E, 0xE7, 0xE7, 0x7E, 0x7E, 0xE7, 0xE7, 0x7E, 0x3C, /* 8 */
+    0x3C, 0x7E, 0xE7, 0xE7, 0x7F, 0x3F, 0x03, 0xE7, 0x7E, 0x3C, /* 9 */
+    0x3C, 0x7E, 0xE7, 0xE7, 0xFF, 0xFF, 0xE7, 0xE7, 0xE7, 0xE7, /* A */
+    0xFC, 0xFE, 0xE7, 0xE7, 0xFE, 0xFE, 0xE7, 0xE7, 0xFE, 0xFC, /* B */
+    0x3C, 0x7E, 0xE7, 0xE0, 0xE0, 0xE0, 0xE0, 0xE7, 0x7E, 0x3C, /* C */
+    0xFC, 0xFE, 0xE7, 0xE7, 0xE7, 0xE7, 0xE7, 0xE7, 0xFE, 0xFC, /* D */
+    0xFF, 0xFF, 0xE0, 0xE0, 0xFC, 0xFC, 0xE0, 0xE0, 0xFF, 0xFF, /* E */
+    0xFF, 0xFF, 0xE0, 0xE0, 0xFC, 0xFC, 0xE0, 0xE0, 0xE0, 0xE0, /* F */
+};
+
 void chip8_init(Chip8 *chip8)
 {
     memset(chip8, 0, sizeof(*chip8));
 
     memcpy(&chip8->memory[CHIP8_FONT_START], chip8_font, CHIP8_FONT_SIZE);
+    memcpy(&chip8->memory[CHIP8_BIG_FONT_START], chip8_big_font, CHIP8_BIG_FONT_SIZE);
 
     chip8->pc = CHIP8_PROGRAM_START;
 
@@ -51,6 +76,19 @@ void chip8_init(Chip8 *chip8)
     chip8->quirks.logic_resets_vf = true;
     chip8->quirks.jump_uses_v0 = true;
     chip8->quirks.display_waits_for_vblank = true;
+}
+
+void chip8_enable_schip(Chip8 *chip8)
+{
+    chip8->schip = true;
+
+    /* Modern SUPER-CHIP behavior, as implemented by SCHIP and Octo. The
+     * CLI flags still override these afterwards. */
+    chip8->quirks.shift_copies_vy = false;
+    chip8->quirks.memory_increments_i = false;
+    chip8->quirks.logic_resets_vf = false;
+    chip8->quirks.jump_uses_v0 = false;
+    chip8->quirks.display_waits_for_vblank = false;
 }
 
 bool chip8_load_rom(Chip8 *chip8, const char *path)
@@ -132,6 +170,146 @@ static void report_unknown(Chip8 *chip8, uint16_t addr, uint16_t opcode)
     }
 }
 
+/* Scrolls the physical framebuffer down by `pixels` rows; vacated rows are
+ * cleared. */
+static void scroll_down(Chip8 *chip8, int pixels)
+{
+    const int width = CHIP8_SCREEN_WIDTH;
+    const int height = CHIP8_SCREEN_HEIGHT;
+
+    if (pixels <= 0) {
+        return;
+    }
+    if (pixels >= height) {
+        memset(chip8->display, 0, sizeof(chip8->display));
+        return;
+    }
+    memmove(&chip8->display[pixels * width], chip8->display,
+            (size_t)(height - pixels) * width);
+    memset(chip8->display, 0, (size_t)pixels * width);
+}
+
+/* Scrolls the physical framebuffer horizontally: positive = right, negative
+ * = left. Vacated columns are cleared. */
+static void scroll_horizontal(Chip8 *chip8, int pixels)
+{
+    const int width = CHIP8_SCREEN_WIDTH;
+    const int height = CHIP8_SCREEN_HEIGHT;
+    int shift = pixels < 0 ? -pixels : pixels;
+
+    if (shift == 0) {
+        return;
+    }
+    if (shift >= width) {
+        memset(chip8->display, 0, sizeof(chip8->display));
+        return;
+    }
+    for (int row = 0; row < height; row++) {
+        uint8_t *line = &chip8->display[row * width];
+        if (pixels > 0) {
+            memmove(line + shift, line, (size_t)(width - shift));
+            memset(line, 0, (size_t)shift);
+        } else {
+            memmove(line, line + shift, (size_t)(width - shift));
+            memset(line + width - shift, 0, (size_t)shift);
+        }
+    }
+}
+
+/* Draws an N-byte lores sprite as 2x2 physical blocks. VF = 1 on any
+ * collision, 0 otherwise. */
+static void draw_lores(Chip8 *chip8, int start_x, int start_y, int rows)
+{
+    int sx = (start_x % CHIP8_DISPLAY_WIDTH) * 2;
+    int sy = (start_y % CHIP8_DISPLAY_HEIGHT) * 2;
+    bool collision = false;
+
+    for (int row = 0; row < rows; row++) {
+        unsigned int address = (unsigned int)chip8->i + (unsigned int)row;
+        if (address >= CHIP8_MEMORY_SIZE) {
+            break;
+        }
+        uint8_t sprite = chip8->memory[address];
+        int py = sy + row * 2;
+        if (py >= CHIP8_SCREEN_HEIGHT) {
+            break; /* sprite leaves through the bottom: clipped */
+        }
+        for (int bit = 0; bit < 8; bit++) {
+            if ((sprite & (0x80 >> bit)) == 0) {
+                continue;
+            }
+            int px = sx + bit * 2;
+            if (px >= CHIP8_SCREEN_WIDTH) {
+                continue; /* sprite leaves through the right edge */
+            }
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    uint8_t *pixel = &chip8->display[(py + dy) * CHIP8_SCREEN_WIDTH + px + dx];
+                    if (*pixel == 1) {
+                        collision = true;
+                    }
+                    *pixel ^= 1;
+                }
+            }
+        }
+    }
+
+    chip8->v[0xF] = collision ? 1 : 0;
+}
+
+/* Draws a hires sprite: 8 pixels wide, or 16x16 when N = 0 (two bytes per
+ * row). Coordinates wrap, pixels clip at the edges, and VF = number of rows
+ * that collided or were clipped at the bottom (SCHIP 1.1). */
+static void draw_hires(Chip8 *chip8, int start_x, int start_y, int n)
+{
+    int rows = (n == 0) ? 16 : n;
+    int bytes_per_row = (n == 0) ? 2 : 1;
+    int sx = start_x % CHIP8_SCREEN_WIDTH;
+    int sy = start_y % CHIP8_SCREEN_HEIGHT;
+    int collisions = 0;
+
+    for (int row = 0; row < rows; row++) {
+        unsigned int address = (unsigned int)chip8->i +
+                               (unsigned int)(row * bytes_per_row);
+        if (address >= CHIP8_MEMORY_SIZE) {
+            break;
+        }
+        unsigned int sprite = chip8->memory[address];
+        if (bytes_per_row == 2) {
+            unsigned int next = address + 1;
+            sprite = (sprite << 8) |
+                     (next < CHIP8_MEMORY_SIZE ? chip8->memory[next] : 0u);
+        }
+
+        int py = sy + row;
+        bool hit = false;
+        if (py >= CHIP8_SCREEN_HEIGHT) {
+            hit = true; /* row clipped by the bottom edge: still counted */
+        } else {
+            int bits = bytes_per_row * 8;
+            for (int bit = 0; bit < bits; bit++) {
+                if ((sprite & (1u << (bits - 1 - bit))) == 0) {
+                    continue;
+                }
+                int px = sx + bit;
+                if (px >= CHIP8_SCREEN_WIDTH) {
+                    continue;
+                }
+                uint8_t *pixel = &chip8->display[py * CHIP8_SCREEN_WIDTH + px];
+                if (*pixel == 1) {
+                    hit = true;
+                }
+                *pixel ^= 1;
+            }
+        }
+        if (hit) {
+            collisions++;
+        }
+    }
+
+    chip8->v[0xF] = (uint8_t)collisions;
+}
+
 void chip8_cycle(Chip8 *chip8)
 {
     /* Fetch: instructions are 2 bytes, big-endian. Addresses are 12 bits on
@@ -166,6 +344,28 @@ void chip8_cycle(Chip8 *chip8)
                 chip8->sp--;
                 chip8->pc = chip8->stack[chip8->sp];
             }
+        } else if (chip8->schip && opcode == 0x00FB) {
+            /* 00FB - SCR: scroll right 4 pixels. Lores uses 4 logical
+             * pixels (8 physical), matching modern SCHIP/Octo. No VF effect. */
+            scroll_horizontal(chip8, chip8->hires ? 4 : 8);
+        } else if (chip8->schip && opcode == 0x00FC) {
+            /* 00FC - SCL: scroll left 4 pixels (same lores scaling as 00FB). */
+            scroll_horizontal(chip8, -(chip8->hires ? 4 : 8));
+        } else if (chip8->schip && (opcode & 0xFFF0) == 0x00C0 && n > 0) {
+            /* 00CN - SCD nibble: scroll down N pixels. Lores scrolls N
+             * logical rows (2N physical); the legacy HP48 N/2 behavior is
+             * not supported. No VF effect. */
+            scroll_down(chip8, n * (chip8->hires ? 1 : 2));
+        } else if (chip8->schip && opcode == 0x00FD) {
+            /* 00FD - EXIT: ask the host to quit. No VF effect. */
+            chip8->exit_requested = true;
+        } else if (chip8->schip && opcode == 0x00FE) {
+            /* 00FE - LOW: switch to 64x32 lores. The screen is not
+             * cleared (spec: mode switches preserve the framebuffer). */
+            chip8->hires = false;
+        } else if (chip8->schip && opcode == 0x00FF) {
+            /* 00FF - HIGH: switch to 128x64 hires, without clearing. */
+            chip8->hires = true;
         } else {
             /* 0NNN - SYS addr: ignored on CHIP-8 (historical RCA 1802 call).
              * Treated as a silent no-op per spec. */
@@ -370,9 +570,14 @@ void chip8_cycle(Chip8 *chip8)
 
     case 0xD:
         /* DXYN - DRW Vx, Vy, nibble: draw an N-byte sprite at (VX, VY).
-         * The starting coordinates wrap (modulo 64/32); pixels leaving the
-         * screen are clipped. It is an XOR draw: a pixel that was on turns
-         * off. VF = 1 if any pixel was turned off (collision), 0 otherwise.
+         * The starting coordinates wrap; pixels leaving the screen are
+         * clipped. It is an XOR draw: a pixel that was on turns off.
+         * Lores (64x32): each logical pixel is a 2x2 physical block and
+         * VF = 1 if any pixel was turned off, 0 otherwise.
+         * Hires (SUPER-CHIP, 128x64): 8-pixel-wide rows (two bytes per row
+         * for DXY0's 16x16 sprite) and VF = number of rows that collided or
+         * were clipped at the bottom.
+         * DXY0 is a 16x16 sprite only in hires; it is a no-op in lores.
          * VF is written last, in case X or Y is F (the flag must not
          * interfere with the drawing).
          * Quirk display_waits_for_vblank (COSMAC VIP): after drawing, the
@@ -384,38 +589,14 @@ void chip8_cycle(Chip8 *chip8)
             chip8->pc = (uint16_t)((chip8->pc - 2) & 0x0FFF);
             break;
         }
-        {
-            int start_x = chip8->v[x] % CHIP8_DISPLAY_WIDTH;
-            int start_y = chip8->v[y] % CHIP8_DISPLAY_HEIGHT;
-            bool collision = false;
-
-            for (int row = 0; row < n; row++) {
-                uint16_t address = (uint16_t)(chip8->i + row);
-                if (address >= CHIP8_MEMORY_SIZE) {
-                    break;
-                }
-                uint8_t sprite = chip8->memory[address];
-                int py = start_y + row;
-                if (py >= CHIP8_DISPLAY_HEIGHT) {
-                    break; /* sprite leaves through the bottom: clipped */
-                }
-                for (int bit = 0; bit < 8; bit++) {
-                    if ((sprite & (0x80 >> bit)) == 0) {
-                        continue;
-                    }
-                    int px = start_x + bit;
-                    if (px >= CHIP8_DISPLAY_WIDTH) {
-                        continue; /* sprite leaves through the right edge */
-                    }
-                    uint8_t *pixel = &chip8->display[py * CHIP8_DISPLAY_WIDTH + px];
-                    if (*pixel == 1) {
-                        collision = true;
-                    }
-                    *pixel ^= 1;
-                }
-            }
-
-            chip8->v[0xF] = collision ? 1 : 0;
+        if (chip8->schip && !chip8->hires && n == 0) {
+            /* DXY0 only means 16x16 in hires mode: no-op in lores. */
+            break;
+        }
+        if (chip8->schip && chip8->hires) {
+            draw_hires(chip8, chip8->v[x], chip8->v[y], n);
+        } else {
+            draw_lores(chip8, chip8->v[x], chip8->v[y], n);
         }
 
         if (chip8->quirks.display_waits_for_vblank) {
@@ -501,8 +682,27 @@ void chip8_cycle(Chip8 *chip8)
 
         case 0x29:
             /* FX29 - LD F, Vx: I = the address of the font sprite for the
-             * hex digit in VX (5 bytes per digit at 0x050). No VF effect. */
-            chip8->i = (uint16_t)(CHIP8_FONT_START + (chip8->v[x] & 0x0F) * 5);
+             * hex digit in VX. Normally the 5-byte small font at 0x050;
+             * with SCHIP, VX = 0x10-0x19 selects the 10-byte big font
+             * digit. No VF effect. */
+            if (chip8->schip && (chip8->v[x] & 0xF0) == 0x10 &&
+                (chip8->v[x] & 0x0F) <= 9) {
+                chip8->i = (uint16_t)(CHIP8_BIG_FONT_START +
+                                      (chip8->v[x] & 0x0F) * 10);
+            } else {
+                chip8->i = (uint16_t)(CHIP8_FONT_START + (chip8->v[x] & 0x0F) * 5);
+            }
+            break;
+
+        case 0x30:
+            /* FX30 - LD HF, Vx (SCHIP): I = the address of the 10-byte big
+             * font digit in VX. No VF effect. Undefined without SCHIP. */
+            if (chip8->schip) {
+                chip8->i = (uint16_t)(CHIP8_BIG_FONT_START +
+                                      (chip8->v[x] & 0x0F) * 10);
+            } else {
+                report_unknown(chip8, pc, opcode);
+            }
             break;
 
         case 0x33:
@@ -552,6 +752,34 @@ void chip8_cycle(Chip8 *chip8)
             }
             if (chip8->quirks.memory_increments_i) {
                 chip8->i = (uint16_t)(chip8->i + x + 1);
+            }
+            break;
+
+        case 0x75:
+            /* FX75 - LD R, Vx (SCHIP, X <= 7): store V0..VX into the RPL
+             * flag registers. X is clamped to the 8 available flags. No VF
+             * effect. Undefined without SCHIP. */
+            if (chip8->schip) {
+                int last = (x < 7) ? x : 7;
+                for (int k = 0; k <= last; k++) {
+                    chip8->flags[k] = chip8->v[k];
+                }
+            } else {
+                report_unknown(chip8, pc, opcode);
+            }
+            break;
+
+        case 0x85:
+            /* FX85 - LD Vx, R (SCHIP, X <= 7): load V0..VX from the RPL
+             * flag registers, clamping X to the 8 available flags. No VF
+             * effect. Undefined without SCHIP. */
+            if (chip8->schip) {
+                int last = (x < 7) ? x : 7;
+                for (int k = 0; k <= last; k++) {
+                    chip8->v[k] = chip8->flags[k];
+                }
+            } else {
+                report_unknown(chip8, pc, opcode);
             }
             break;
 

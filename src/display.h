@@ -7,23 +7,30 @@
 #include "chip8.h"
 
 /*
- * Window and rendering of the 64×32 screen with SDL2.
- * The framebuffer is the display[] array of Chip8: one byte per pixel,
- * 0 = off and 1 = on.
+ * Window and rendering of the physical 128x64 framebuffer with SDL2.
+ * The texture is uploaded once per frame and scaled to the window; lores
+ * content is already expanded to 2x2 blocks by the core.
  */
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
-    int scale; /* window pixels per CHIP-8 pixel */
+    SDL_Texture *texture;
 } Display;
 
-/* Creates the window (64·scale × 32·scale). Returns false on failure. */
+/* Creates the window (64*scale x 32*scale, resizable). Returns false on
+ * failure. */
 bool display_init(Display *display, int scale);
 
 /* Draws the whole framebuffer into the window. */
 void display_render(Display *display, const uint8_t *framebuffer);
 
-/* Releases window and renderer. */
+/* Toggles between windowed and borderless fullscreen. */
+void display_toggle_fullscreen(Display *display);
+
+/* Sets the window title (the caller includes ROM name and status). */
+void display_set_title(Display *display, const char *title);
+
+/* Releases window, renderer and texture. */
 void display_destroy(Display *display);
 
 #endif /* DISPLAY_H */

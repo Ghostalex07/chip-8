@@ -4,6 +4,7 @@ The marker glyphs only use their 3 left columns; the remaining 5 columns of
 the 8x4 sprite window overlap neighbouring graphics, so only the active
 columns are compared.
 """
+
 import sys
 
 W, H = 64, 32
@@ -46,12 +47,12 @@ def find(pat):
 oks = find(OK)
 nos = find(NO)
 
-# Real test markers only live in the four result columns; the other hits
-# are label glyphs that happen to match the pattern.
-RESULT_X = {11, 27, 43, 59}
+# Real test markers live in the five result columns (suite v4.3: x = 8,
+# 21, 34, 47, 60); the other hits are label glyphs that happen to match.
+RESULT_X = {8, 21, 34, 47, 60}
 oks = [h for h in oks if h[0] in RESULT_X]
 nos = [h for h in nos if h[0] in RESULT_X]
 
 print(f"ok markers: {len(oks)} at {oks}")
 print(f"no markers: {len(nos)} at {nos}")
-sys.exit(0 if len(oks) == 22 and len(nos) == 0 else 1)
+sys.exit(0 if len(oks) == 25 and len(nos) == 0 else 1)

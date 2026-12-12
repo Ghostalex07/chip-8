@@ -11,6 +11,7 @@
  */
 typedef struct {
     bool initialized;
+    bool muted;
     SDL_AudioDeviceID device;
     SDL_atomic_t beeping;
     double phase; /* position inside the 440 Hz square wave (0..1) */
@@ -23,6 +24,9 @@ bool audio_init(Audio *audio);
 
 /* Turns the tone on or off (called every frame with sound_timer > 0). */
 void audio_set_beeping(Audio *audio, bool beeping);
+
+/* Mutes or unmutes the tone without closing the device. */
+void audio_set_muted(Audio *audio, bool muted);
 
 /* Stops the callback and closes the device. */
 void audio_close(Audio *audio);

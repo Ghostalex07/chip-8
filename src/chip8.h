@@ -11,11 +11,22 @@
 #define CHIP8_PROGRAM_START 0x200
 #define CHIP8_FONT_START 0x050
 #define CHIP8_FONT_SIZE 80
+#define CHIP8_BIG_FONT_START 0x0A0
+#define CHIP8_BIG_FONT_SIZE 160
+/* 0x0A0..0x13F holds the 16 SUPER-CHIP 8x10 digits (FX29/FX30). CHIP-8
+ * programs load at 0x200, so the region is safe, but it is not free
+ * scratch space in either mode. */
+/* Logical (lores) resolution. One lores pixel is drawn as a 2x2 block in
+ * the physical framebuffer. */
 #define CHIP8_DISPLAY_WIDTH 64
 #define CHIP8_DISPLAY_HEIGHT 32
+/* Physical resolution: the single framebuffer behind both modes. */
+#define CHIP8_SCREEN_WIDTH 128
+#define CHIP8_SCREEN_HEIGHT 64
 #define CHIP8_REGISTER_COUNT 16
 #define CHIP8_STACK_DEPTH 16
 #define CHIP8_KEY_COUNT 16
+#define CHIP8_FLAG_COUNT 16
 
 /* Size of the per-instance log that deduplicates cycle-time error
  * messages (each unique (pc, opcode) pair prints at most once). */
@@ -64,13 +75,19 @@ typedef struct {
     uint8_t sp;                      /* number of used stack slots */
     uint8_t delay_timer;
     uint8_t sound_timer;
-    uint8_t display[CHIP8_DISPLAY_WIDTH * CHIP8_DISPLAY_HEIGHT]; /* 0 = off, 1 = on */
+    /* Physical 128x64 framebuffer: 0 = off, 1 = on. In lores mode every
+     * logical pixel is a 2x2 block of physical pixels. */
+    uint8_t display[CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT];
     bool keys[CHIP8_KEY_COUNT];      /* current state of the hex keypad */
     bool waiting_for_key;            /* true while an FX0A wait is active */
     int waiting_key;                 /* latched key for FX0A, -1 until pressed */
     bool waiting_for_frame;          /* DXYN drawn; CPU blocked until frame end */
     Chip8Quirks quirks;
     uint32_t rng_state;              /* xorshift32 state used by CXNN */
+    bool schip;                      /* SUPER-CHIP extensions enabled */
+    bool hires;                      /* false = 64x32 lores, true = 128x64 hires */
+    bool exit_requested;             /* 00FD in SCHIP mode asked to quit */
+    uint8_t flags[CHIP8_FLAG_COUNT]; /* SCHIP RPL flags (FX75/FX85) */
     /* Cycle-time errors print once per unique (pc, opcode) pair, so a
      * broken ROM looping on a bad instruction cannot flood stderr. */
     uint16_t error_log_pc[CHIP8_ERROR_LOG_SIZE];
@@ -80,6 +97,14 @@ typedef struct {
 
 /* Sets up the machine: zeroed memory, font at 0x050, PC at 0x200. */
 void chip8_init(Chip8 *chip8);
+
+/* Enables the SUPER-CHIP extensions and selects the modern (SCHIP/Octo)
+ * quirk profile: shifts operate on VX, FX55/FX65 do not increment I, logic
+ * opcodes leave VF alone, BNNN uses VX and DXYN draws without waiting for
+ * the vertical blank. Mode switches keep the screen (SCHIP 1.0 semantics)
+ * and DXY0 stays hires-only (SCHIP 1.1). Call it after chip8_init();
+ * explicit quirk changes made later still win. */
+void chip8_enable_schip(Chip8 *chip8);
 
 /* Loads a ROM at 0x200. Returns false and prints an error to stderr if the
  * ROM does not exist, is empty, or does not fit in memory. */

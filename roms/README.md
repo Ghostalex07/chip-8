@@ -13,5 +13,7 @@ Drop the `.ch8` (or extensionless) files in this folder and run:
 
     ./chip8 roms/<name>.ch8
 
-`8-scrolling` and other SCHIP ROMs will not work: this emulator targets
-plain CHIP-8 only.
+`8-scrolling` and other CHIP-48 / SUPER-CHIP programs need the opt-in
+extension mode:
+
+    ./chip8 roms/<name>.ch8 --schip

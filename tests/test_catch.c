@@ -90,7 +90,7 @@ static unsigned find_seed(bool same_as_paddle)
 static bool score_digits_lit(const Chip8 *c)
 {
     for (int x = 56; x < 64; x++) {
-        if (c->display[x] == 0) {
+        if (c->display[x * 2] == 0) {
             return false;
         }
     }
@@ -127,8 +127,8 @@ int main(void)
         check(until_first_ball(&c) && c.v[1] != PADDLE_X,
               "first ball spawns away from x=24");
         bool resolved = false;
-        for (int i = 0; i < CAP && !resolved; i += 100) {
-            run(&c, 100);
+        for (int i = 0; i < CAP && !resolved; i += 10) {
+            run(&c, 10);
             if (c.v[2] == 0) {
                 resolved = true;
             }
@@ -160,6 +160,7 @@ int main(void)
             run(&c, 10);
             lit = score_digits_lit(&c);
         }
+        check(c.v[4] == 0, "no score while the initial 00 is checked");
         check(lit, "score digits 00 drawn at top right");
     } else {
         check(false, "score digits 00 drawn at top right");

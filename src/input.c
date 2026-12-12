@@ -36,6 +36,9 @@ void input_init(Input *input)
         input->keys[k] = false;
     }
     input->quit = false;
+    input->toggle_fullscreen = false;
+    input->toggle_pause = false;
+    input->toggle_mute = false;
 }
 
 /* Returns the CHIP-8 key index, or -1. */
@@ -58,16 +61,48 @@ void input_poll(Input *input)
             input->quit = true;
             break;
 
+        case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                /* A key released while another window has focus never
+                 * reaches us, so clear the pad (FX0A would otherwise
+                 * wait for a release that already happened). */
+                for (int k = 0; k < CHIP8_KEY_COUNT; k++) {
+                    input->keys[k] = false;
+                }
+            }
+            break;
+
         case SDL_KEYDOWN:
-            if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
-                input->quit = true;
+            if (event.key.repeat) {
                 break;
             }
-            {
-                int key = scancode_to_chip8(event.key.keysym.scancode);
-                if (key >= 0) {
-                    input->keys[key] = true;
+            switch (event.key.keysym.scancode) {
+            case SDL_SCANCODE_ESCAPE:
+                input->quit = true;
+                break;
+            case SDL_SCANCODE_F11:
+                input->toggle_fullscreen = true;
+                break;
+            case SDL_SCANCODE_SPACE:
+                input->toggle_pause = true;
+                break;
+            case SDL_SCANCODE_M:
+                input->toggle_mute = true;
+                break;
+            case SDL_SCANCODE_RETURN:
+            case SDL_SCANCODE_KP_ENTER:
+                if ((event.key.keysym.mod & KMOD_ALT) != 0) {
+                    input->toggle_fullscreen = true;
                 }
+                break;
+            default:
+                {
+                    int key = scancode_to_chip8(event.key.keysym.scancode);
+                    if (key >= 0) {
+                        input->keys[key] = true;
+                    }
+                }
+                break;
             }
             break;
 

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (zero warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Build with -Werror
+        run: make clean && make CFLAGS="-std=c99 -Wall -Wextra -pedantic -O2 -Werror"
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Clone test suite (pinned)
+        run: git clone --depth 1 --branch v4.3 https://github.com/Timendus/chip8-test-suite.git
+
+      - name: Run bundled and suite tests
+        run: SUITE_BIN=chip8-test-suite/bin REQUIRE_SUITE=1 make test
+
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Clone test suite (pinned)
+        run: git clone --depth 1 --branch v4.3 https://github.com/Timendus/chip8-test-suite.git
+
+      - name: Run the test suite under ASan and UBSan
+        run: |
+          export CFLAGS="-std=c99 -Wall -Wextra -pedantic -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+          SUITE_BIN=chip8-test-suite/bin REQUIRE_SUITE=1 tests/run_tests.sh
+
+      - name: Build the SDL binary and smoke-test it
+        run: |
+          make clean
+          make CFLAGS="-std=c99 -Wall -Wextra -pedantic -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer"
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --frames 10
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --frames 10 --schip

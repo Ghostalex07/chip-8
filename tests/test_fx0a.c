@@ -12,7 +12,7 @@ static int glyph_at(const uint8_t *fb, int x, int y, const uint8_t rows[3])
 {
     for (int r = 0; r < 3; r++) {
         for (int b = 0; b < 3; b++) {
-            int px = fb[(y + r) * CHIP8_DISPLAY_WIDTH + x + b];
+            int px = fb[(y + r) * 2 * CHIP8_SCREEN_WIDTH + (x + b) * 2];
             if (px != (int)((rows[r] >> (7 - b)) & 1)) {
                 return 0;
             }
@@ -102,7 +102,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "Could not open output file '%s'\n", argv[3]);
             return 1;
         }
-        if (fwrite(c.display, 1, sizeof(c.display), raw) != sizeof(c.display)) {
+        uint8_t logical[CHIP8_DISPLAY_WIDTH * CHIP8_DISPLAY_HEIGHT];
+        for (int row = 0; row < CHIP8_DISPLAY_HEIGHT; row++) {
+            for (int col = 0; col < CHIP8_DISPLAY_WIDTH; col++) {
+                logical[row * CHIP8_DISPLAY_WIDTH + col] =
+                    c.display[(row * 2) * CHIP8_SCREEN_WIDTH + col * 2];
+            }
+        }
+        if (fwrite(logical, 1, sizeof(logical), raw) != sizeof(logical)) {
             fprintf(stderr, "Could not write output file '%s'\n", argv[3]);
             fclose(raw);
             return 1;

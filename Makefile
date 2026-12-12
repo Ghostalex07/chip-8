@@ -1,5 +1,5 @@
-CC       = gcc
-CFLAGS   = -std=c99 -Wall -Wextra -pedantic -O2
+CC       ?= gcc
+CFLAGS   ?= -std=c99 -Wall -Wextra -pedantic -O2
 SDL_CFLAGS := $(shell sdl2-config --cflags)
 SDL_LIBS   := $(shell sdl2-config --libs)
 
@@ -16,7 +16,10 @@ $(BIN): $(OBJ)
 src/%.o: src/%.c $(HEADERS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -c -o $@ $<
 
+test: $(BIN)
+	CFLAGS="$(CFLAGS) $(SDL_CFLAGS)" tests/run_tests.sh
+
 clean:
 	rm -f $(OBJ) $(BIN)
 
-.PHONY: all clean
+.PHONY: all clean test
