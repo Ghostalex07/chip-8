@@ -120,3 +120,24 @@ jobs:
         with:
           name: coverage
           path: "*.gcov"
+
+  tooling:
+    name: Debugger and GIF
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Build
+        run: make CFLAGS="-std=c99 -Wall -Wextra -pedantic -O2 -Werror"
+
+      - name: Debugger smoke
+        run: printf 'regs\nstep 3\nquit\n' | ./chip8 games/catch.ch8 --debug
+
+      - name: GIF capture
+        run: |
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./chip8 games/catch.ch8 \
+            --frames 10 --rewind 0 --record-gif tool.gif
+          python3 tests/check_gif.py tool.gif 3

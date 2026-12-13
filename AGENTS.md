@@ -68,6 +68,9 @@ stay SDL-free so it can run headless in test harnesses.
   learns about files, windows or game controllers.
 - Tooling: `src/disasm.c` is SDL-free and returns the instruction size
   (4 for XO `F000 NNNN`); `--trace` uses it before each `chip8_cycle`.
+  `--debug` runs a headless REPL (`src/debug.c`) with breakpoints and
+  dumps. `--record-gif` uses the pure-C LZW encoder in `src/gif.c` with
+  the active palette.
   `--bench` must run before `SDL_Init` so it stays windowless. Palettes
   and the CRT overlay live in `display.c` and also colour screenshots.
   Autopause is ignored on the dummy/offscreen video drivers so `--frames`
@@ -92,7 +95,8 @@ stay SDL-free so it can run headless in test harnesses.
   `tests/test_state.c` covers save/load and
   rewind; `tests/test_input.c` covers the keyboard shortcuts;
   `tests/test_config.c` covers the config file; `tests/test_replay.c`
-  covers recording and bit-exact playback) plus
+  covers recording and bit-exact playback; `tests/test_gif.c` covers the
+  GIF writer; `tests/test_fuzz.c` fuzzes random opcodes) plus
   `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by
   `games/assemble.py` on every run).

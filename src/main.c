@@ -10,14 +10,16 @@
 #include "audio.h"
 #include "chip8.h"
 #include "config.h"
+#include "debug.h"
 #include "disasm.h"
 #include "display.h"
 #include "input.h"
+#include "gif.h"
 #include "replay.h"
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.7.0"
+#define VERSION "1.8.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -44,6 +46,8 @@ typedef struct {
     const char *record_audio_path; /* WAV written when the emulator exits */
     const char *record_path;       /* deterministic input replay to write */
     const char *replay_path;       /* replay to play back instead of input */
+    bool debug;                    /* headless terminal debugger */
+    const char *record_gif_path;   /* animated GIF written on exit */
     bool help;
     bool version;
     bool no_vblank;
@@ -74,6 +78,8 @@ static void default_options(Options *options)
         .record_audio_path = NULL,
         .record_path = NULL,
         .replay_path = NULL,
+        .debug = false,
+        .record_gif_path = NULL,
         .help = false,
         .version = false,
         .no_vblank = false,
@@ -104,6 +110,8 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --record-audio P write the audio output to a WAV file\n");
     fprintf(out, "  --record P     record a deterministic input replay to P\n");
     fprintf(out, "  --replay P     play back a replay file (input is ignored)\n");
+    fprintf(out, "  --debug        run the headless terminal debugger\n");
+    fprintf(out, "  --record-gif P write an animated GIF of the session to P\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
@@ -210,6 +218,15 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             }
             i++;
             options->replay_path = argv[i];
+        } else if (!end_of_options && strcmp(argv[i], "--debug") == 0) {
+            options->debug = true;
+        } else if (!end_of_options && strcmp(argv[i], "--record-gif") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --record-gif\n");
+                return false;
+            }
+            i++;
+            options->record_gif_path = argv[i];
         } else if (!end_of_options && strcmp(argv[i], "--bench") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing value for --bench\n");
@@ -527,6 +544,12 @@ int main(int argc, char **argv)
         chip8.rng_state = replay.rng_state;
     }
 
+    if (options.debug) {
+        int result = chip8_debug_repl(&chip8, options.rom_path);
+        replay_free(&replay);
+        return result == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
     Replay recording;
     memset(&recording, 0, sizeof recording);
     bool recording_active = false;
@@ -642,6 +665,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "Could not allocate the rewind buffer; "
                         "rewind disabled\n");
         rewind_init(&rewind, 0);
+    }
+
+    GifRecorder gif;
+    bool gif_active = false;
+    if (options.record_gif_path != NULL) {
+        uint32_t colors[4];
+        display_palette_rgb(&display, colors);
+        if (!gif_start(&gif, options.record_gif_path, colors, 2)) {
+            fprintf(stderr, "Could not open GIF file '%s'\n",
+                    options.record_gif_path);
+            return EXIT_FAILURE;
+        }
+        gif_active = true;
     }
 
     bool paused = false;
@@ -875,6 +911,9 @@ int main(int argc, char **argv)
         audio_set_beeping(&audio,
                           !paused && !rewinding && chip8.sound_timer > 0);
         display_render(&display, chip8.display);
+        if (gif_active && !paused && !rewinding) {
+            gif_add_frame(&gif, chip8.display);
+        }
 
         format_title(title, sizeof title, rom_name, &chip8, paused, muted,
                      rewinding, status);
@@ -936,6 +975,9 @@ int main(int argc, char **argv)
         replay_free(&recording);
     }
     replay_free(&replay);
+    if (gif_active && !gif_finish(&gif)) {
+        exit_ok = false;
+    }
     input_close(&input);
     audio_close(&audio);
     display_destroy(&display);

@@ -156,6 +156,11 @@ void display_set_title(Display *display, const char *title)
     SDL_SetWindowTitle(display->window, title);
 }
 
+void display_palette_rgb(const Display *display, uint32_t out[4])
+{
+    memcpy(out, display->palette, sizeof display->palette);
+}
+
 bool display_save_bmp(const Display *display, const uint8_t *framebuffer,
                       const char *path)
 {

@@ -43,6 +43,9 @@ void display_set_crt(Display *display, bool enabled);
 
 /* Writes the current framebuffer as a 128x64 BMP using the display palette.
  * Returns false and reports an error on failure. */
+/* Copies the four ARGB palette colours currently in use. */
+void display_palette_rgb(const Display *display, uint32_t out[4]);
+
 bool display_save_bmp(const Display *display, const uint8_t *framebuffer,
                       const char *path);
 

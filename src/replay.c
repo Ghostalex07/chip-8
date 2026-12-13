@@ -163,7 +163,7 @@ static void unpack_flags(uint8_t flags, Replay *replay)
 
 bool replay_start(Replay *replay, const Chip8 *machine, const char *rom_path)
 {
-    memset(replay, 0, sizeof *replay);
+    replay_free(replay);
 
     if (!rom_fingerprint(rom_path, &replay->rom_size, &replay->rom_hash)) {
         return false;
@@ -270,7 +270,7 @@ bool replay_save(const Replay *replay, const char *path)
 
 bool replay_load(Replay *replay, const char *path)
 {
-    memset(replay, 0, sizeof *replay);
+    replay_free(replay);
 
     FILE *file = fopen(path, "rb");
     if (file == NULL) {

@@ -33,6 +33,8 @@ core can be tested headless.
   `--replay`, bit for bit
 - Developer tooling: instruction disassembler, `--trace` execution log and
   a headless `--bench` cycle benchmark
+- Headless terminal debugger (`--debug`) with breakpoints, stepping and
+  register/memory dumps; animated GIF capture (`--record-gif`)
 - Game controller support (d-pad or left stick, face buttons and Start)
 - Save states (`F5`/`F9`), nine numbered slots and up to 60 seconds of
   rewind history (hold `Backspace`)
@@ -82,6 +84,8 @@ make clean
 | `--palette N` | Palette: `white`, `green`, `amber` or `blue`              | white |
 | `--crt`       | Draw a CRT scanline overlay                               | off |
 | `--record-audio P` | Write the audio output to a mono 16-bit WAV file     | off |
+| `--debug`     | Start the terminal debugger instead of the window         | off |
+| `--record-gif P` | Write an animated GIF of the run to P                  | off |
 | `--record P`  | Record a deterministic input replay to P                 | off |
 | `--replay P`  | Play back a replay (keys and mode come from the file)    | off |
 | `--config P`  | Read defaults from P (default `~/.config/chip8/config`)   | optional |
@@ -210,6 +214,20 @@ never written to disk.
 `Alt+1`..`Alt+9` save to `<rom_path>.state.N` and `Ctrl+1`..`Ctrl+9` load
 those slots, so several positions can be kept per game. `F4` resets the
 machine (same ROM, mode and quirks) and clears the rewind history.
+
+### Terminal debugger
+
+`./chip8 <rom> --debug` runs headless and opens a prompt with `step [n]`,
+`run [frames]`, `continue`, `break ADDR`, `delete ADDR`, `breaks`,
+`regs`, `disasm [ADDR] [n]`, `mem ADDR [n]`, `reset`, `help` and `quit`.
+Addresses are hexadecimal. A breakpoint stops before executing the
+instruction and prints its disassembly.
+
+### GIF recording
+
+`--record-gif FILE` writes a looping 128×64 GIF using the active palette
+(4 colours, 2 cs per frame). It records rendered, unpaused frames; combine
+it with `--palette` to pick the look. `F12` still writes a BMP screenshot.
 
 ### Quirk flags
 

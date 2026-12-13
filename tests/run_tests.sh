@@ -57,6 +57,7 @@ $CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
 $CC $CFLAGS -o "$BUILD/config" tests/test_config.c src/config.c || exit 1
 $CC $CFLAGS -o "$BUILD/replay" tests/test_replay.c src/chip8.c src/replay.c \
     || exit 1
+$CC $CFLAGS -o "$BUILD/gif" tests/test_gif.c src/chip8.c src/gif.c || exit 1
 $CC $CFLAGS -o "$BUILD/fuzz" tests/test_fuzz.c src/chip8.c || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
@@ -161,6 +162,16 @@ else
     sed 's/^/  /' "$BUILD/replay.log"
     sed 's/^/  /' "$BUILD/replay.err"
     fail "replay-recording"
+fi
+
+# Animated GIF: header/trailer plus 3 image frames, validated structurally.
+if "$BUILD/gif" >"$BUILD/gif.log" 2>"$BUILD/gif.err" &&
+   python3 tests/check_gif.py "$BUILD/gif_test.gif" 3; then
+    pass "gif-recording"
+else
+    sed 's/^/  /' "$BUILD/gif.log"
+    sed 's/^/  /' "$BUILD/gif.err"
+    fail "gif-recording"
 fi
 
 # Deterministic opcode fuzzing: stack/PC/screen invariants under random code.
