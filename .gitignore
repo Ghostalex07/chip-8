@@ -7,3 +7,6 @@ roms/*
 __pycache__/
 *.pyc
 *.state
+*.gcda
+*.gcno
+*.gcov
