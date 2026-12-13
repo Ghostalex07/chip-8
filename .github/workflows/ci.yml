@@ -94,3 +94,29 @@ jobs:
           ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
             ./chip8 games/catch.ch8 --replay replay.bin --screenshot played.bmp
           cmp recorded.bmp played.bmp
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Clone test suite (pinned)
+        run: git clone --depth 1 --branch v4.3 https://github.com/Timendus/chip8-test-suite.git
+
+      - name: Build and run with coverage
+        run: |
+          export CFLAGS="-std=c99 -Wall -Wextra -pedantic -O0 -g --coverage"
+          SUITE_BIN=chip8-test-suite/bin REQUIRE_SUITE=1 tests/run_tests.sh
+
+      - name: Summarize coverage
+        run: gcov -o . src/chip8.c | tail -5
+
+      - name: Upload gcov report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: "*.gcov"

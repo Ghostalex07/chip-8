@@ -373,3 +373,12 @@ UndefinedBehaviorSanitizer.
 ## License
 
 [MIT](LICENSE) © 2026 Ghostalex07
+
+## Development workflow
+
+Besides the deterministic tests, `make test` runs a seeded opcode fuzzer
+(1.5 million random instructions in plain and XO-CHIP modes) and checks
+machine invariants, so decoder regressions surface without a ROM. CI also
+runs the harnesses and the Timendus suite under ASan/UBSan, publishes a
+`gcov` coverage report, and `.github/workflows/release.yml` builds a
+checksummed Linux tarball for every `v*` tag.

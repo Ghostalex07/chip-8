@@ -107,3 +107,12 @@ stay SDL-free so it can run headless in test harnesses.
 `.github/workflows/ci.yml` builds with `-Werror`, runs the pinned suite,
 and reruns the harnesses and an SDL dummy smoke test under
 AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Robustness and releases
+
+- `tests/test_fuzz.c` drives random memory and keys through the core in
+  plain and XO-CHIP modes and asserts structural invariants; keep it
+  deterministic and fast enough for `make test`.
+- CI has a `--coverage` job (`gcov`, no hard threshold) and
+  `.github/workflows/release.yml` publishes `chip8` + README + LICENSE
+  with a SHA-256 file on `v*` tags.

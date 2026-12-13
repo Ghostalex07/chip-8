@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish a Linux release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Build with -Werror
+        run: make clean && make CFLAGS="-std=c99 -Wall -Wextra -pedantic -O2 -Werror"
+
+      - name: Run the bundled tests
+        run: make test
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp chip8 README.md LICENSE dist/
+          tar -czf "chip8-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
+          sha256sum "chip8-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "chip8-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "chip8-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" \
+            "chip8-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256" \
+            --title "$GITHUB_REF_NAME" --generate-notes

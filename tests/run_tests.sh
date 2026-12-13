@@ -57,6 +57,7 @@ $CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
 $CC $CFLAGS -o "$BUILD/config" tests/test_config.c src/config.c || exit 1
 $CC $CFLAGS -o "$BUILD/replay" tests/test_replay.c src/chip8.c src/replay.c \
     || exit 1
+$CC $CFLAGS -o "$BUILD/fuzz" tests/test_fuzz.c src/chip8.c || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
 # is the source of truth, games/catch.ch8 the build product.
@@ -160,6 +161,15 @@ else
     sed 's/^/  /' "$BUILD/replay.log"
     sed 's/^/  /' "$BUILD/replay.err"
     fail "replay-recording"
+fi
+
+# Deterministic opcode fuzzing: stack/PC/screen invariants under random code.
+if "$BUILD/fuzz" >"$BUILD/fuzz.log" 2>"$BUILD/fuzz.err"; then
+    pass "opcode-fuzzing"
+else
+    sed 's/^/  /' "$BUILD/fuzz.log"
+    sed 's/^/  /' "$BUILD/fuzz.err"
+    fail "opcode-fuzzing"
 fi
 
 # WAV capture through the real SDL binary (dummy audio device is fine: the
