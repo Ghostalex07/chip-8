@@ -39,22 +39,35 @@ stay SDL-free so it can run headless in test harnesses.
   `00FC`, `00FD`, `00FE`, `00FF`, `FX30`, `FX75` and `FX85` are then
   no-ops or unknown-opcode reports. Mode switches never clear the
   screen; lores scrolling is 4 logical pixels (modern/Octo behavior).
+- XO-CHIP lives behind `Chip8.xochip` and `--xo` (which implies SCHIP).
+  It adds two drawing planes, a 64 KB memory (`CHIP8_MEMORY_SIZE`, code
+  still in the low 4 KB), 16-bit I/PC, `F000 NNNN`, `5XY2/3`, `FN01`,
+  `F002`, `FX3A` and `00DN`. With `--xo` off they are unknown opcodes
+  (`00DN` is a silent `0NNN` no-op). XO-specific rules: skips step over
+  the whole 4-byte `F000
+  NNNN`; `00E0`, `DXYN` and scrolling only touch the selected planes;
+  `00FE`/`00FF` clear the screen; `FX75/85` reach all 16 flags; `DXY0`
+  is 16×16 in lores too. `display[]` is a plane bitmask (bit 0 = plane 1,
+  bit 1 = plane 2), so plain CHIP-8 still sees 0/1 pixels.
 - Save states (`src/state.c`) use a versioned, explicit little-endian
   layout, never a raw struct dump; loading validates magic, version and
-  every field (including 0/1 screen and key bytes) before touching
-  `Chip8`, so a corrupt file is a no-op. Saving writes `<path>.tmp` and
-  renames it, so a failed save never destroys the previous state. Bump
-  the version if the layout changes.
+  every field (including screen bytes 0..3 and key bytes 0/1) before
+  touching `Chip8`, so a corrupt file is a no-op. Saving writes
+  `<path>.tmp` and renames it, so a failed save never destroys the
+  previous state. Bump the version if the layout changes (currently 3:
+  64 KB memory plus XO plane/audio fields).
 - Rewind (`src/rewind.c`) is a process-local ring buffer of `Chip8`
   copies; the host pushes one snapshot per rendered frame after
   `chip8_frame_end` and only when neither paused nor rewinding. Holding
   Backspace at the oldest snapshot freezes the machine. Loading a state
-  clears the history. `--rewind 0` disables it.
+  clears the history. `--rewind 0` disables it. With the 64 KB memory a
+  snapshot is ~72 KiB, so the default 600-frame buffer is ~42 MiB.
 - Verification: `make test` runs the bundled harnesses always
   (`tests/test_errors.c` locks the error conventions, 12-bit PC wrap,
   dedup and ROM-load failures; `tests/test_extensions.c` covers the
-  SCHIP opcodes; `tests/test_state.c` covers save/load and rewind) plus
-  `tests/test_catch.c`, which plays the bundled game
+  SCHIP opcodes; `tests/test_xochip.c` covers the XO-CHIP opcodes, planes
+  and audio pattern state; `tests/test_state.c` covers save/load and
+  rewind) plus `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by
   `games/assemble.py` on every run).
 - `SUITE_BIN=<suite>/bin make test` also runs the Timendus

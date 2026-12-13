@@ -11,12 +11,13 @@
  * endianness or the compiler's ABI. The core stays SDL-free; the host
  * decides where the file lives.
  *
- * Layout (little endian):
- *   "CHIP8ST1" (8 bytes) | version u8 | memory 4096 | V 16 | I u16 |
+ * Layout (little endian, version 3):
+ *   "CHIP8ST1" (8 bytes) | version u8 | memory 65536 | V 16 | I u16 |
  *   PC u16 | reserved u32 | stack 16*u16 | SP u8 | delay u8 | sound u8 |
- *   display 8192 | keys 16 (one 0/1 byte each) | waiting_for_key u8 |
- *   waiting_key u8 (0xFF = none) | waiting_for_frame u8 | quirk bits u8 |
- *   rng u32 | schip u8 | hires u8 | exit u8 | flags 16
+ *   display 8192 (0..3 plane bitmask) | keys 16 (one 0/1 byte each) |
+ *   waiting_for_key u8 | waiting_key u8 (0xFF = none) | waiting_for_frame u8 |
+ *   quirk bits u8 | rng u32 | schip u8 | hires u8 | exit u8 | flags 16 |
+ *   plane_mask u8 | xochip u8 | audio_pitch u8 | audio_pattern 16
  *
  * Saving goes through "<path>.tmp" and a rename, so a failed save never
  * destroys the previous good state. Loading validates magic, version and

@@ -17,3 +17,7 @@ Drop the `.ch8` (or extensionless) files in this folder and run:
 extension mode:
 
     ./chip8 roms/<name>.ch8 --schip
+
+XO-CHIP programs (colour planes, 64 KB data, pattern audio) need:
+
+    ./chip8 roms/<name>.ch8 --xo

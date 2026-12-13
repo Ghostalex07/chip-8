@@ -72,7 +72,7 @@ int main(int argc, char **argv)
         }
         putchar('\n');
     }
-    printf("pixels on: %d | PC=0x%03X | I=0x%03X\n", on, c.pc, c.i);
+    printf("pixels on: %d | PC=0x%04X | I=0x%04X\n", on, c.pc, c.i);
 
     if (argc > 3) {
         FILE *raw = fopen(argv[3], "wb");

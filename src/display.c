@@ -67,11 +67,16 @@ bool display_init(Display *display, int scale)
 
 void display_render(Display *display, const uint8_t *framebuffer)
 {
+    /* XO-CHIP colour planes: background, plane 1 (white), plane 2 (cyan) and
+     * the overlap (yellow). Plain CHIP-8 only produces entries 0 and 1. */
+    static const uint32_t palette[4] = {
+        0xFF000000u, 0xFFFFFFFFu, 0xFF00E5FFu, 0xFFFFE14Du,
+    };
     uint32_t pixels[CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT];
     const size_t count = sizeof(pixels) / sizeof(pixels[0]);
 
     for (size_t k = 0; k < count; k++) {
-        pixels[k] = framebuffer[k] ? 0xFFFFFFFFu : 0xFF000000u;
+        pixels[k] = palette[framebuffer[k] & 0x03];
     }
 
     if (SDL_UpdateTexture(display->texture, NULL, pixels,

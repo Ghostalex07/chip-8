@@ -133,6 +133,23 @@ int main(void)
     }
     check(!chip8_load_rom(&c, "tests/.build/big.ch8"), "oversized ROM rejected");
 
+    /* The 64 KB memory is XO-CHIP-only: a plain CHIP-8/SCHIP ROM that does
+     * not fit in the original 4 KB must still be rejected. */
+    f = fopen("tests/.build/plain-too-big.ch8", "wb");
+    if (f != NULL) {
+        for (int k = 0; k < 5000; k++) {
+            fputc(0, f);
+        }
+        fclose(f);
+    }
+    check(!chip8_load_rom(&c, "tests/.build/plain-too-big.ch8"),
+          "plain mode rejects a ROM larger than 4 KB");
+    Chip8 xo;
+    chip8_init(&xo);
+    chip8_enable_xochip(&xo);
+    check(chip8_load_rom(&xo, "tests/.build/plain-too-big.ch8"),
+          "XO-CHIP accepts a ROM larger than 4 KB");
+
     /* The captured stderr itself: English messages, exactly one line per
      * message even though the errors above repeated dozens of times. */
     fflush(stderr);
@@ -146,8 +163,8 @@ int main(void)
           "missing ROM reported in English");
     check(count_lines_containing("is empty") == 1,
           "empty ROM reported in English");
-    check(count_lines_containing("too large") == 1,
-          "oversized ROM reported in English");
+    check(count_lines_containing("too large") == 2,
+          "oversized ROMs reported in English");
 
     printf("%d check(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

@@ -7,7 +7,9 @@
 /*
  * Fixed sizes of the CHIP-8 machine.
  */
-#define CHIP8_MEMORY_SIZE 4096
+/* XO-CHIP programs may address 64 KB of data through I (code still lives in
+ * the low 4 KB, because jumps and calls encode 12-bit addresses). */
+#define CHIP8_MEMORY_SIZE 65536
 #define CHIP8_PROGRAM_START 0x200
 #define CHIP8_FONT_START 0x050
 #define CHIP8_FONT_SIZE 80
@@ -69,14 +71,17 @@ typedef struct {
 typedef struct {
     uint8_t memory[CHIP8_MEMORY_SIZE];
     uint8_t v[CHIP8_REGISTER_COUNT]; /* V0–VF */
-    uint16_t i;                      /* index register (12 effective bits) */
+    uint16_t i;                      /* index register (16 bits under XO-CHIP) */
     uint16_t pc;                     /* program counter */
     uint16_t stack[CHIP8_STACK_DEPTH];
     uint8_t sp;                      /* number of used stack slots */
     uint8_t delay_timer;
     uint8_t sound_timer;
-    /* Physical 128x64 framebuffer: 0 = off, 1 = on. In lores mode every
-     * logical pixel is a 2x2 block of physical pixels. */
+    /* Physical 128x64 framebuffer. Each byte is a bitmask of drawing
+     * planes: bit 0 = plane 1, bit 1 = plane 2. Plain CHIP-8 only ever
+     * writes plane 1 (values 0/1); XO-CHIP can enable either or both.
+     * In lores mode every logical pixel is a 2x2 block of physical
+     * pixels. */
     uint8_t display[CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT];
     bool keys[CHIP8_KEY_COUNT];      /* current state of the hex keypad */
     bool waiting_for_key;            /* true while an FX0A wait is active */
@@ -85,9 +90,13 @@ typedef struct {
     Chip8Quirks quirks;
     uint32_t rng_state;              /* xorshift32 state used by CXNN */
     bool schip;                      /* SUPER-CHIP extensions enabled */
+    bool xochip;                     /* XO-CHIP extensions enabled (implies schip) */
     bool hires;                      /* false = 64x32 lores, true = 128x64 hires */
     bool exit_requested;             /* 00FD in SCHIP mode asked to quit */
     uint8_t flags[CHIP8_FLAG_COUNT]; /* SCHIP RPL flags (FX75/FX85) */
+    uint8_t plane_mask;              /* XO-CHIP drawing planes (FN01), 0..3 */
+    uint8_t audio_pitch;             /* XO-CHIP pattern playback pitch (FX3A) */
+    uint8_t audio_pattern[16];       /* XO-CHIP 16-byte audio pattern (F002) */
     /* Cycle-time errors print once per unique (pc, opcode) pair, so a
      * broken ROM looping on a bad instruction cannot flood stderr. */
     uint16_t error_log_pc[CHIP8_ERROR_LOG_SIZE];
@@ -105,6 +114,12 @@ void chip8_init(Chip8 *chip8);
  * and DXY0 stays hires-only (SCHIP 1.1). Call it after chip8_init();
  * explicit quirk changes made later still win. */
 void chip8_enable_schip(Chip8 *chip8);
+
+/* Enables the XO-CHIP extensions (and SUPER-CHIP underneath): two drawing
+ * planes, 64 KB of addressable data, 16-bit I, ranged register loads and
+ * stores, long address loads, scroll-up and pattern audio. The modern quirks
+ * are the same as chip8_enable_schip. Call it after chip8_init(). */
+void chip8_enable_xochip(Chip8 *chip8);
 
 /* Loads a ROM at 0x200. Returns false and prints an error to stderr if the
  * ROM does not exist, is empty, or does not fit in memory. */

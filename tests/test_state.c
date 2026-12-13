@@ -14,23 +14,25 @@
 
 #define STATE_FILE "tests/.build/state_test.bin"
 
-/* Field offsets of the version-2 layout (see src/state.h). Keeping them
+/* Field offsets of the version-3 layout (see src/state.h). Keeping them
  * here turns an accidental layout change without a version bump into a
  * test failure instead of silently unreadable old states. */
-#define STATE_FILE_SIZE 12399
+#define STATE_FILE_SIZE 73858
 #define OFF_VERSION 8
-#define OFF_PC 4123
-#define OFF_RESERVED 4125
-#define OFF_SP 4161
-#define OFF_DISPLAY 4164
-#define OFF_KEYS 12356
-#define OFF_WAITING_FOR_KEY 12372
-#define OFF_WAITING_KEY 12373
-#define OFF_WAITING_FOR_FRAME 12374
-#define OFF_QUIRKS 12375
-#define OFF_SCHIP 12380
-#define OFF_HIRES 12381
-#define OFF_EXIT 12382
+#define OFF_PC 65563
+#define OFF_RESERVED 65565
+#define OFF_SP 65601
+#define OFF_DISPLAY 65604
+#define OFF_KEYS 73796
+#define OFF_WAITING_FOR_KEY 73812
+#define OFF_WAITING_KEY 73813
+#define OFF_WAITING_FOR_FRAME 73814
+#define OFF_QUIRKS 73815
+#define OFF_SCHIP 73820
+#define OFF_HIRES 73821
+#define OFF_EXIT 73822
+#define OFF_PLANE 73839
+#define OFF_XO 73840
 
 static int failures = 0;
 
@@ -109,9 +111,14 @@ static bool same_machine(const Chip8 *a, const Chip8 *b)
            a->waiting_for_frame == b->waiting_for_frame &&
            same_quirks(&a->quirks, &b->quirks) &&
            a->rng_state == b->rng_state &&
-           a->schip == b->schip && a->hires == b->hires &&
+           a->schip == b->schip && a->xochip == b->xochip &&
+           a->hires == b->hires &&
            a->exit_requested == b->exit_requested &&
-           memcmp(a->flags, b->flags, sizeof a->flags) == 0;
+           memcmp(a->flags, b->flags, sizeof a->flags) == 0 &&
+           a->plane_mask == b->plane_mask &&
+           a->audio_pitch == b->audio_pitch &&
+           memcmp(a->audio_pattern, b->audio_pattern,
+                  sizeof a->audio_pattern) == 0;
 }
 
 /* Fills every serialized field with a distinctive value. */
@@ -154,6 +161,11 @@ static void fill_machine(Chip8 *c)
     for (int i = 0; i < CHIP8_FLAG_COUNT; i++) {
         c->flags[i] = (uint8_t)(0xF0 | i);
     }
+    c->plane_mask = 0x01;
+    c->audio_pitch = 0xC8;
+    for (int i = 0; i < 16; i++) {
+        c->audio_pattern[i] = (uint8_t)(0xA5 ^ i);
+    }
 }
 
 int main(void)
@@ -175,7 +187,7 @@ int main(void)
         bool read_ok = fread(magic, 1, sizeof magic, f) == sizeof magic;
         bool version_ok = false;
         if (read_ok && fseek(f, OFF_VERSION, SEEK_SET) == 0) {
-            version_ok = fgetc(f) == 2;
+            version_ok = fgetc(f) == 3;
         }
         long size = -1;
         if (fseek(f, 0, SEEK_END) == 0) {
@@ -184,7 +196,7 @@ int main(void)
         fclose(f);
         check(memcmp(magic, "CHIP8ST1", 8) == 0 && version_ok &&
                   size == STATE_FILE_SIZE,
-              "golden layout (magic, version 2, size)");
+              "golden layout (magic, version 3, size)");
     }
 
     Chip8 loaded;
@@ -202,6 +214,20 @@ int main(void)
     check(chip8_save_state(&high_i, STATE_FILE) &&
               chip8_load_state(&loaded, STATE_FILE) && loaded.i == 0x1010,
           "roundtrip keeps an I register above 0x0FFF");
+
+    /* XO-CHIP adds a 16-bit PC and plane/audio state; all of it must
+     * roundtrip, including a PC above the plain 12-bit range. */
+    Chip8 xo;
+    fill_machine(&xo);
+    chip8_enable_xochip(&xo);
+    xo.pc = 0x1234;
+    xo.plane_mask = 3;
+    xo.audio_pitch = 0x10;
+    xo.display[0] = 3;
+    check(chip8_save_state(&xo, STATE_FILE) &&
+              chip8_load_state(&loaded, STATE_FILE) &&
+              same_machine(&xo, &loaded),
+          "roundtrip preserves XO-CHIP planes, audio and 16-bit PC");
 
     /* A failed load must not modify the running machine. */
     Chip8 untouched;
@@ -234,7 +260,7 @@ int main(void)
         check(false, "create truncated state file");
     } else {
         static const uint8_t head[40] = {
-            'C', 'H', 'I', 'P', '8', 'S', 'T', '1', 2,
+            'C', 'H', 'I', 'P', '8', 'S', 'T', '1', 3,
         };
         fwrite(head, 1, sizeof head, f);
         fclose(f);
@@ -263,7 +289,11 @@ int main(void)
                     &original, &untouched);
     expect_rejected("nonzero reserved field is rejected", OFF_RESERVED, 1,
                     &original, &untouched);
-    expect_rejected("display byte other than 0/1 is rejected", OFF_DISPLAY, 2,
+    expect_rejected("display byte above the plane mask is rejected", OFF_DISPLAY, 4,
+                    &original, &untouched);
+    expect_rejected("plane mask above 3 is rejected", OFF_PLANE, 4,
+                    &original, &untouched);
+    expect_rejected("plane 2 without xochip is rejected", OFF_PLANE, 2,
                     &original, &untouched);
     expect_rejected("key byte other than 0/1 is rejected", OFF_KEYS, 2,
                     &original, &untouched);
@@ -273,6 +303,10 @@ int main(void)
     patched = saved && patch_u8(OFF_SCHIP, 0) && patch_u8(OFF_HIRES, 1);
     check(saved && patched && !chip8_load_state(&untouched, STATE_FILE),
           "hires without schip is rejected");
+    saved = chip8_save_state(&original, STATE_FILE);
+    patched = saved && patch_u8(OFF_SCHIP, 0) && patch_u8(OFF_XO, 1);
+    check(saved && patched && !chip8_load_state(&untouched, STATE_FILE),
+          "xochip without schip is rejected");
     expect_rejected("exit flag other than 0/1 is rejected", OFF_EXIT, 2,
                     &original, &untouched);
     expect_rejected("waiting_for_frame other than 0/1 is rejected",

@@ -61,6 +61,8 @@ void chip8_init(Chip8 *chip8)
     memcpy(&chip8->memory[CHIP8_BIG_FONT_START], chip8_big_font, CHIP8_BIG_FONT_SIZE);
 
     chip8->pc = CHIP8_PROGRAM_START;
+    chip8->plane_mask = 0x01; /* plane 1 selected, as plain CHIP-8 */
+    chip8->audio_pitch = 64;  /* XO-CHIP default: 4000 Hz */
 
     /* Seed the instance's own PRNG for CXNN. Keeping the generator inside
      * the state (instead of global srand/rand) leaves no process-wide side
@@ -91,6 +93,12 @@ void chip8_enable_schip(Chip8 *chip8)
     chip8->quirks.display_waits_for_vblank = false;
 }
 
+void chip8_enable_xochip(Chip8 *chip8)
+{
+    chip8_enable_schip(chip8);
+    chip8->xochip = true;
+}
+
 bool chip8_load_rom(Chip8 *chip8, const char *path)
 {
     FILE *file = fopen(path, "rb");
@@ -118,10 +126,11 @@ bool chip8_load_rom(Chip8 *chip8, const char *path)
         return false;
     }
 
-    if (size > (long)(CHIP8_MEMORY_SIZE - CHIP8_PROGRAM_START)) {
+    const long limit = chip8->xochip ? CHIP8_MEMORY_SIZE : 4096;
+    if (size > limit - CHIP8_PROGRAM_START) {
         fprintf(stderr,
-                "ROM '%s' is too large: %ld bytes (max %d bytes)\n",
-                path, size, CHIP8_MEMORY_SIZE - CHIP8_PROGRAM_START);
+                "ROM '%s' is too large: %ld bytes (max %ld bytes)\n",
+                path, size, limit - CHIP8_PROGRAM_START);
         fclose(file);
         return false;
     }
@@ -170,123 +179,203 @@ static void report_unknown(Chip8 *chip8, uint16_t addr, uint16_t opcode)
     }
 }
 
-/* Scrolls the physical framebuffer down by `pixels` rows; vacated rows are
- * cleared. */
-static void scroll_down(Chip8 *chip8, int pixels)
+/* Highest memory address the current mode may touch: plain CHIP-8 and
+ * SCHIP stay inside the original 4 KB, XO-CHIP exposes all 64 KB. */
+static unsigned int memory_limit(const Chip8 *chip8)
+{
+    return chip8->xochip ? CHIP8_MEMORY_SIZE : 4096u;
+}
+
+/* Clears the selected drawing planes only (XO-CHIP FN01); unselected planes
+ * keep their pixels. */
+static void clear_planes(Chip8 *chip8)
+{
+    const uint8_t keep = (uint8_t)~chip8->plane_mask;
+    const int count = CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT;
+    for (int k = 0; k < count; k++) {
+        chip8->display[k] &= keep;
+    }
+}
+
+/* Scrolls the selected planes vertically by `pixels` rows; vacated rows are
+ * cleared. Only the plane bits in plane_mask move. */
+static void scroll_vertical(Chip8 *chip8, int pixels, bool down)
 {
     const int width = CHIP8_SCREEN_WIDTH;
     const int height = CHIP8_SCREEN_HEIGHT;
+    const uint8_t mask = chip8->plane_mask;
+    const uint8_t keep = (uint8_t)~mask;
 
-    if (pixels <= 0) {
+    if (mask == 0 || pixels <= 0) {
         return;
     }
     if (pixels >= height) {
-        memset(chip8->display, 0, sizeof(chip8->display));
+        clear_planes(chip8);
         return;
     }
-    memmove(&chip8->display[pixels * width], chip8->display,
-            (size_t)(height - pixels) * width);
-    memset(chip8->display, 0, (size_t)pixels * width);
+    if (down) {
+        for (int y = height - 1; y >= pixels; y--) {
+            for (int x = 0; x < width; x++) {
+                uint8_t *dst = &chip8->display[y * width + x];
+                uint8_t src = chip8->display[(y - pixels) * width + x];
+                *dst = (uint8_t)((*dst & keep) | (src & mask));
+            }
+        }
+        for (int y = 0; y < pixels; y++) {
+            for (int x = 0; x < width; x++) {
+                chip8->display[y * width + x] &= keep;
+            }
+        }
+    } else {
+        for (int y = 0; y + pixels < height; y++) {
+            for (int x = 0; x < width; x++) {
+                uint8_t *dst = &chip8->display[y * width + x];
+                uint8_t src = chip8->display[(y + pixels) * width + x];
+                *dst = (uint8_t)((*dst & keep) | (src & mask));
+            }
+        }
+        for (int y = height - pixels; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                chip8->display[y * width + x] &= keep;
+            }
+        }
+    }
 }
 
-/* Scrolls the physical framebuffer horizontally: positive = right, negative
- * = left. Vacated columns are cleared. */
+/* Scrolls the selected planes down by `pixels` rows. */
+static void scroll_down(Chip8 *chip8, int pixels)
+{
+    scroll_vertical(chip8, pixels, true);
+}
+
+/* Scrolls the selected planes up by `pixels` rows (XO-CHIP 00DN). */
+static void scroll_up(Chip8 *chip8, int pixels)
+{
+    scroll_vertical(chip8, pixels, false);
+}
+
+/* Scrolls the selected planes horizontally: positive = right, negative = left.
+ * Vacated columns are cleared; unselected planes do not move. */
 static void scroll_horizontal(Chip8 *chip8, int pixels)
 {
     const int width = CHIP8_SCREEN_WIDTH;
     const int height = CHIP8_SCREEN_HEIGHT;
+    const uint8_t mask = chip8->plane_mask;
+    const uint8_t keep = (uint8_t)~mask;
     int shift = pixels < 0 ? -pixels : pixels;
 
-    if (shift == 0) {
+    if (mask == 0 || shift == 0) {
         return;
     }
     if (shift >= width) {
-        memset(chip8->display, 0, sizeof(chip8->display));
+        clear_planes(chip8);
         return;
     }
     for (int row = 0; row < height; row++) {
         uint8_t *line = &chip8->display[row * width];
         if (pixels > 0) {
-            memmove(line + shift, line, (size_t)(width - shift));
-            memset(line, 0, (size_t)shift);
+            for (int x = width - 1; x >= shift; x--) {
+                line[x] = (uint8_t)((line[x] & keep) | (line[x - shift] & mask));
+            }
+            for (int x = 0; x < shift; x++) {
+                line[x] &= keep;
+            }
         } else {
-            memmove(line, line + shift, (size_t)(width - shift));
-            memset(line + width - shift, 0, (size_t)shift);
+            for (int x = 0; x + shift < width; x++) {
+                line[x] = (uint8_t)((line[x] & keep) | (line[x + shift] & mask));
+            }
+            for (int x = width - shift; x < width; x++) {
+                line[x] &= keep;
+            }
         }
     }
 }
 
-/* Draws an N-byte lores sprite as 2x2 physical blocks. VF = 1 on any
- * collision, 0 otherwise. */
-static void draw_lores(Chip8 *chip8, int start_x, int start_y, int rows)
+/* XORs one 2x2 lores block on a single plane and tracks collisions. */
+static void toggle_lores_block(Chip8 *chip8, int px, int py, uint8_t plane_bit,
+                               bool *collision)
 {
-    int sx = (start_x % CHIP8_DISPLAY_WIDTH) * 2;
-    int sy = (start_y % CHIP8_DISPLAY_HEIGHT) * 2;
-    bool collision = false;
-
-    for (int row = 0; row < rows; row++) {
-        unsigned int address = (unsigned int)chip8->i + (unsigned int)row;
-        if (address >= CHIP8_MEMORY_SIZE) {
-            break;
-        }
-        uint8_t sprite = chip8->memory[address];
-        int py = sy + row * 2;
-        if (py >= CHIP8_SCREEN_HEIGHT) {
-            break; /* sprite leaves through the bottom: clipped */
-        }
-        for (int bit = 0; bit < 8; bit++) {
-            if ((sprite & (0x80 >> bit)) == 0) {
-                continue;
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = 0; dx < 2; dx++) {
+            uint8_t *pixel = &chip8->display[(py + dy) * CHIP8_SCREEN_WIDTH + px + dx];
+            if ((*pixel & plane_bit) != 0) {
+                *collision = true;
             }
-            int px = sx + bit * 2;
-            if (px >= CHIP8_SCREEN_WIDTH) {
-                continue; /* sprite leaves through the right edge */
-            }
-            for (int dy = 0; dy < 2; dy++) {
-                for (int dx = 0; dx < 2; dx++) {
-                    uint8_t *pixel = &chip8->display[(py + dy) * CHIP8_SCREEN_WIDTH + px + dx];
-                    if (*pixel == 1) {
-                        collision = true;
-                    }
-                    *pixel ^= 1;
-                }
-            }
+            *pixel ^= plane_bit;
         }
     }
-
-    chip8->v[0xF] = collision ? 1 : 0;
 }
 
-/* Draws a hires sprite: 8 pixels wide, or 16x16 when N = 0 (two bytes per
- * row). Coordinates wrap, pixels clip at the edges, and VF = number of rows
- * that collided or were clipped at the bottom (SCHIP 1.1). */
-static void draw_hires(Chip8 *chip8, int start_x, int start_y, int n)
+/* Draws the lores part of one plane: rows of 8 or 16 pixels (DXY0), each
+ * logical pixel expanded to a 2x2 physical block. */
+static void draw_lores_plane(Chip8 *chip8, int start_x, int start_y, int rows,
+                             int bytes_per_row, uint8_t plane_bit,
+                             unsigned int data_start, bool *collision)
 {
-    int rows = (n == 0) ? 16 : n;
-    int bytes_per_row = (n == 0) ? 2 : 1;
-    int sx = start_x % CHIP8_SCREEN_WIDTH;
-    int sy = start_y % CHIP8_SCREEN_HEIGHT;
-    int collisions = 0;
+    const int bits = bytes_per_row * 8;
+    const int sx = (start_x % CHIP8_DISPLAY_WIDTH) * 2;
+    const int sy = (start_y % CHIP8_DISPLAY_HEIGHT) * 2;
 
     for (int row = 0; row < rows; row++) {
-        unsigned int address = (unsigned int)chip8->i +
-                               (unsigned int)(row * bytes_per_row);
-        if (address >= CHIP8_MEMORY_SIZE) {
+        unsigned int address = data_start + (unsigned int)(row * bytes_per_row);
+        if (address >= memory_limit(chip8)) {
             break;
         }
         unsigned int sprite = chip8->memory[address];
         if (bytes_per_row == 2) {
             unsigned int next = address + 1;
             sprite = (sprite << 8) |
-                     (next < CHIP8_MEMORY_SIZE ? chip8->memory[next] : 0u);
+                     (next < memory_limit(chip8) ? chip8->memory[next] : 0u);
+        }
+
+        int py = sy + row * 2;
+        if (py >= CHIP8_SCREEN_HEIGHT) {
+            break; /* sprite leaves through the bottom: clipped */
+        }
+        for (int bit = 0; bit < bits; bit++) {
+            if ((sprite & (1u << (bits - 1 - bit))) == 0) {
+                continue;
+            }
+            int px = sx + bit * 2;
+            if (px >= CHIP8_SCREEN_WIDTH) {
+                continue; /* sprite leaves through the right edge */
+            }
+            toggle_lores_block(chip8, px, py, plane_bit, collision);
+        }
+    }
+}
+
+/* Draws the hires part of one plane: 8 pixels wide, or 16x16 for DXY0.
+ * Coordinates wrap, pixels clip at the edges, and collisions/clipped bottom
+ * rows are counted per row (SCHIP 1.1 / XO-CHIP). */
+static void draw_hires_plane(Chip8 *chip8, int start_x, int start_y, int rows,
+                             int bytes_per_row, uint8_t plane_bit,
+                             unsigned int data_start, bool count_clipped,
+                             int *collisions)
+{
+    const int bits = bytes_per_row * 8;
+    int sx = start_x % CHIP8_SCREEN_WIDTH;
+    int sy = start_y % CHIP8_SCREEN_HEIGHT;
+
+    for (int row = 0; row < rows; row++) {
+        unsigned int address = data_start + (unsigned int)(row * bytes_per_row);
+        if (address >= memory_limit(chip8)) {
+            break;
+        }
+        unsigned int sprite = chip8->memory[address];
+        if (bytes_per_row == 2) {
+            unsigned int next = address + 1;
+            sprite = (sprite << 8) |
+                     (next < memory_limit(chip8) ? chip8->memory[next] : 0u);
         }
 
         int py = sy + row;
         bool hit = false;
         if (py >= CHIP8_SCREEN_HEIGHT) {
-            hit = true; /* row clipped by the bottom edge: still counted */
+            /* SCHIP counts a row clipped by the bottom edge; XO-CHIP VF is
+             * only set by an actual collision. */
+            hit = count_clipped;
         } else {
-            int bits = bytes_per_row * 8;
             for (int bit = 0; bit < bits; bit++) {
                 if ((sprite & (1u << (bits - 1 - bit))) == 0) {
                     continue;
@@ -296,28 +385,97 @@ static void draw_hires(Chip8 *chip8, int start_x, int start_y, int n)
                     continue;
                 }
                 uint8_t *pixel = &chip8->display[py * CHIP8_SCREEN_WIDTH + px];
-                if (*pixel == 1) {
+                if ((*pixel & plane_bit) != 0) {
                     hit = true;
                 }
-                *pixel ^= 1;
+                *pixel ^= plane_bit;
             }
         }
         if (hit) {
-            collisions++;
+            (*collisions)++;
         }
     }
+}
 
-    chip8->v[0xF] = (uint8_t)collisions;
+/* Draws a sprite on every selected plane. With both planes selected the
+ * sprite data is stored plane by plane (plane 1 first), as XO-CHIP requires.
+ * VF = 1 on any lores collision; in hires, VF = rows collided or clipped. */
+static void draw_sprite(Chip8 *chip8, int start_x, int start_y, int rows,
+                        int bytes_per_row, bool lores)
+{
+    const unsigned int plane_size = (unsigned int)(rows * bytes_per_row);
+    unsigned int plane_index = 0;
+
+    if (lores) {
+        bool collision = false;
+        for (int plane = 0; plane < 2; plane++) {
+            if ((chip8->plane_mask & (1u << plane)) == 0) {
+                continue;
+            }
+            draw_lores_plane(chip8, start_x, start_y, rows, bytes_per_row,
+                             (uint8_t)(1u << plane),
+                             (unsigned int)chip8->i + plane_index * plane_size,
+                             &collision);
+            plane_index++;
+        }
+        chip8->v[0xF] = collision ? 1 : 0;
+    } else {
+        int collisions = 0;
+        for (int plane = 0; plane < 2; plane++) {
+            if ((chip8->plane_mask & (1u << plane)) == 0) {
+                continue;
+            }
+            draw_hires_plane(chip8, start_x, start_y, rows, bytes_per_row,
+                             (uint8_t)(1u << plane),
+                             (unsigned int)chip8->i + plane_index * plane_size,
+                             !chip8->xochip, &collisions);
+            plane_index++;
+        }
+        /* XO-CHIP defines VF as a collision flag (set if either plane lost a
+         * pixel); plain SCHIP keeps the per-row count (SCHIP 1.1). */
+        chip8->v[0xF] = chip8->xochip ? (collisions > 0 ? 1 : 0)
+                                      : (uint8_t)collisions;
+    }
+}
+
+/* PC arithmetic: plain CHIP-8/SCHIP wrap at 12 bits; XO-CHIP keeps the full
+ * 16-bit range (its program counter is 16 bits wide). */
+static uint16_t wrap_pc(const Chip8 *chip8, uint16_t address)
+{
+    return chip8->xochip ? address : (uint16_t)(address & 0x0FFF);
+}
+
+static uint16_t advance_pc(const Chip8 *chip8, uint16_t address, unsigned int bytes)
+{
+    return wrap_pc(chip8, (uint16_t)(address + bytes));
+}
+
+/* The PC after a conditional skip: XO-CHIP skips the whole double-wide
+ * F000 NNNN instruction (4 bytes), everything else skips 2 bytes. */
+static uint16_t skip_target(const Chip8 *chip8)
+{
+    unsigned int bytes = 2;
+    if (chip8->xochip && chip8->memory[chip8->pc] == 0xF0 &&
+        chip8->memory[(uint16_t)(chip8->pc + 1)] == 0x00) {
+        bytes = 4;
+    }
+    return advance_pc(chip8, chip8->pc, bytes);
+}
+
+/* Rewinds onto the current instruction (DXYN vblank park, FX0A wait). */
+static uint16_t rewind_pc(const Chip8 *chip8)
+{
+    return wrap_pc(chip8, (uint16_t)(chip8->pc - 2));
 }
 
 void chip8_cycle(Chip8 *chip8)
 {
-    /* Fetch: instructions are 2 bytes, big-endian. Addresses are 12 bits on
-     * the real machine, so the PC wraps around the 4 KB of memory. */
-    uint16_t pc = (uint16_t)(chip8->pc & 0x0FFF);
+    /* Fetch: instructions are 2 bytes, big-endian. Addresses wrap at 12 bits
+     * on the real machine; XO-CHIP programs may run past 0x0FFF. */
+    uint16_t pc = wrap_pc(chip8, chip8->pc);
     uint16_t opcode = (uint16_t)((chip8->memory[pc] << 8) |
-                                 chip8->memory[(uint16_t)((pc + 1) & 0x0FFF)]);
-    chip8->pc = (uint16_t)((pc + 2) & 0x0FFF);
+                                 chip8->memory[(uint16_t)(pc + 1)]);
+    chip8->pc = advance_pc(chip8, pc, 2);
 
     /* Decode: the usual fields of an XYN/NN/NNN instruction. */
     uint16_t nnn = (uint16_t)(opcode & 0x0FFF);       /* address: 12 bits */
@@ -329,8 +487,9 @@ void chip8_cycle(Chip8 *chip8)
     switch ((opcode >> 12) & 0x000F) {
     case 0x0:
         if (opcode == 0x00E0) {
-            /* 00E0 - CLS: clear the screen (all pixels to 0). No VF effect. */
-            memset(chip8->display, 0, sizeof(chip8->display));
+            /* 00E0 - CLS: clear the selected drawing planes (plain CHIP-8 only
+             * has plane 1). No VF effect. */
+            clear_planes(chip8);
         } else if (opcode == 0x00EE) {
             /* 00EE - RET: return from subroutine. Pops the stack and jumps
              * to the saved address (the instruction after the CALL).
@@ -344,6 +503,10 @@ void chip8_cycle(Chip8 *chip8)
                 chip8->sp--;
                 chip8->pc = chip8->stack[chip8->sp];
             }
+        } else if (chip8->xochip && (opcode & 0xFFF0) == 0x00D0 && n > 0) {
+            /* 00DN - SCU nibble (XO-CHIP): scroll the selected planes up N
+             * logical rows (2N physical in lores, mirroring 00CN). */
+            scroll_up(chip8, n * (chip8->hires ? 1 : 2));
         } else if (chip8->schip && opcode == 0x00FB) {
             /* 00FB - SCR: scroll right 4 pixels. Lores uses 4 logical
              * pixels (8 physical), matching modern SCHIP/Octo. No VF effect. */
@@ -360,12 +523,19 @@ void chip8_cycle(Chip8 *chip8)
             /* 00FD - EXIT: ask the host to quit. No VF effect. */
             chip8->exit_requested = true;
         } else if (chip8->schip && opcode == 0x00FE) {
-            /* 00FE - LOW: switch to 64x32 lores. The screen is not
-             * cleared (spec: mode switches preserve the framebuffer). */
+            /* 00FE - LOW: switch to 64x32 lores. SCHIP preserves the
+             * framebuffer; XO-CHIP clears the screen. */
             chip8->hires = false;
+            if (chip8->xochip) {
+                memset(chip8->display, 0, sizeof(chip8->display));
+            }
         } else if (chip8->schip && opcode == 0x00FF) {
-            /* 00FF - HIGH: switch to 128x64 hires, without clearing. */
+            /* 00FF - HIGH: switch to 128x64 hires. SCHIP preserves the
+             * framebuffer; XO-CHIP clears the screen. */
             chip8->hires = true;
+            if (chip8->xochip) {
+                memset(chip8->display, 0, sizeof(chip8->display));
+            }
         } else {
             /* 0NNN - SYS addr: ignored on CHIP-8 (historical RCA 1802 call).
              * Treated as a silent no-op per spec. */
@@ -397,7 +567,7 @@ void chip8_cycle(Chip8 *chip8)
         /* 3XNN - SE Vx, byte: skip the next instruction if VX == NN.
          * No VF effect. */
         if (chip8->v[x] == nn) {
-            chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+            chip8->pc = skip_target(chip8);
         }
         break;
 
@@ -405,19 +575,45 @@ void chip8_cycle(Chip8 *chip8)
         /* 4XNN - SNE Vx, byte: skip the next instruction if VX != NN.
          * No VF effect. */
         if (chip8->v[x] != nn) {
-            chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+            chip8->pc = skip_target(chip8);
         }
         break;
 
     case 0x5:
         /* 5XY0 - SE Vx, Vy: skip the next instruction if VX == VY.
-         * No VF effect. N must be 0; 5XYN is not a defined opcode. */
+         * No VF effect. N must be 0; 5XYN is not a defined opcode.
+         * XO-CHIP reuses 5XY2/5XY3 for ranged register saves and loads. */
+        if (chip8->xochip && (n == 2 || n == 3)) {
+            /* 5XY2 - SAVE Vx-Vy / 5XY3 - LOAD Vx-Vy: copy the inclusive
+             * range between VX and VY in the order the arguments are given
+             * (so the range may be ascending or descending). I is not
+             * incremented; bytes outside memory are skipped. */
+            int from = x;
+            int to = y;
+            int step = (from <= to) ? 1 : -1;
+            unsigned int offset = 0;
+            for (int k = from;; k += step) {
+                unsigned int address = (unsigned int)chip8->i + offset;
+                if (address < memory_limit(chip8)) {
+                    if (n == 2) {
+                        chip8->memory[address] = chip8->v[k];
+                    } else {
+                        chip8->v[k] = chip8->memory[address];
+                    }
+                }
+                offset++;
+                if (k == to) {
+                    break;
+                }
+            }
+            break;
+        }
         if (n != 0) {
             report_unknown(chip8, pc, opcode);
             break;
         }
         if (chip8->v[x] == chip8->v[y]) {
-            chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+            chip8->pc = skip_target(chip8);
         }
         break;
 
@@ -536,7 +732,7 @@ void chip8_cycle(Chip8 *chip8)
             break;
         }
         if (chip8->v[x] != chip8->v[y]) {
-            chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+            chip8->pc = skip_target(chip8);
         }
         break;
 
@@ -586,22 +782,31 @@ void chip8_cycle(Chip8 *chip8)
          * costs one frame. */
         if (chip8->waiting_for_frame) {
             /* Already drawn: stay parked on this instruction. */
-            chip8->pc = (uint16_t)((chip8->pc - 2) & 0x0FFF);
+            chip8->pc = rewind_pc(chip8);
             break;
         }
-        if (chip8->schip && !chip8->hires && n == 0) {
-            /* DXY0 only means 16x16 in hires mode: no-op in lores. */
+        if (chip8->xochip) {
+            /* XO-CHIP: DXY0 is 16x16 in both modes; both selected planes are
+             * drawn, plane 1 data first. */
+            int rows = (n == 0) ? 16 : n;
+            int bytes_per_row = (n == 0) ? 2 : 1;
+            draw_sprite(chip8, chip8->v[x], chip8->v[y], rows, bytes_per_row,
+                        !chip8->hires);
+        } else if (chip8->schip && !chip8->hires && n == 0) {
+            /* SCHIP DXY0 only means 16x16 in hires mode: no-op in lores. */
             break;
-        }
-        if (chip8->schip && chip8->hires) {
-            draw_hires(chip8, chip8->v[x], chip8->v[y], n);
+        } else if (chip8->schip && chip8->hires) {
+            int rows = (n == 0) ? 16 : n;
+            int bytes_per_row = (n == 0) ? 2 : 1;
+            draw_sprite(chip8, chip8->v[x], chip8->v[y], rows, bytes_per_row,
+                        false);
         } else {
-            draw_lores(chip8, chip8->v[x], chip8->v[y], n);
+            draw_sprite(chip8, chip8->v[x], chip8->v[y], n, 1, true);
         }
 
         if (chip8->quirks.display_waits_for_vblank) {
             chip8->waiting_for_frame = true;
-            chip8->pc = (uint16_t)((chip8->pc - 2) & 0x0FFF);
+            chip8->pc = rewind_pc(chip8);
         }
         break;
 
@@ -613,14 +818,14 @@ void chip8_cycle(Chip8 *chip8)
         case 0x9E:
             /* EX9E - SKP Vx: skip if the key is pressed. */
             if (chip8->keys[chip8->v[x] & 0x0F]) {
-                chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+                chip8->pc = skip_target(chip8);
             }
             break;
 
         case 0xA1:
             /* EXA1 - SKNP Vx: skip if the key is not pressed. */
             if (!chip8->keys[chip8->v[x] & 0x0F]) {
-                chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+                chip8->pc = skip_target(chip8);
             }
             break;
 
@@ -631,7 +836,46 @@ void chip8_cycle(Chip8 *chip8)
         break;
 
     case 0xF:
+        if (opcode == 0xF000) {
+            /* F000 NNNN - LD I, long addr (XO-CHIP): the operand is a
+             * 16-bit address in the two bytes after the instruction. */
+            if (!chip8->xochip) {
+                report_unknown(chip8, pc, opcode);
+                break;
+            }
+            uint16_t at = chip8->pc; /* points at the operand */
+            uint16_t value = (uint16_t)((chip8->memory[at] << 8) |
+                                        chip8->memory[(uint16_t)(at + 1)]);
+            chip8->i = value;
+            chip8->pc = advance_pc(chip8, chip8->pc, 2);
+            break;
+        }
         switch (nn) {
+        case 0x01:
+            /* FN01 - PLANE n (XO-CHIP): select drawing planes by bitmask
+             * (0 = none, 1 = plane 1, 2 = plane 2, 3 = both). N is the
+             * middle nibble of the opcode, not a register. */
+            if (!chip8->xochip || x > 3) {
+                report_unknown(chip8, pc, opcode);
+            } else {
+                chip8->plane_mask = x;
+            }
+            break;
+
+        case 0x02:
+            /* F002 - AUDIO (XO-CHIP): copy 16 bytes starting at I into the
+             * pattern buffer played by the sound buzzer. Later writes to
+             * memory do not change the buffer until F002 runs again. */
+            if (!chip8->xochip) {
+                report_unknown(chip8, pc, opcode);
+                break;
+            }
+            for (int k = 0; k < 16; k++) {
+                unsigned int address = (unsigned int)chip8->i + (unsigned int)k;
+                chip8->audio_pattern[k] =
+                    address < memory_limit(chip8) ? chip8->memory[address] : 0;
+            }
+            break;
         case 0x0A:
             /* FX0A - LD Vx, k: wait for a key press and then for its
              * release, and only then VX = key. The PC stays on this
@@ -654,7 +898,7 @@ void chip8_cycle(Chip8 *chip8)
                 chip8->v[x] = (uint8_t)chip8->waiting_key;
                 chip8->waiting_for_key = false;
             } else {
-                chip8->pc = (uint16_t)((chip8->pc - 2) & 0x0FFF);
+                chip8->pc = rewind_pc(chip8);
             }
             break;
 
@@ -705,6 +949,16 @@ void chip8_cycle(Chip8 *chip8)
             }
             break;
 
+        case 0x3A:
+            /* FX3A - PITCH := Vx (XO-CHIP): playback rate of the audio
+             * pattern, 4000*2^((VX-64)/48) Hz. No VF effect. */
+            if (chip8->xochip) {
+                chip8->audio_pitch = chip8->v[x];
+            } else {
+                report_unknown(chip8, pc, opcode);
+            }
+            break;
+
         case 0x33:
             /* FX33 - LD B, Vx: store the binary-coded decimal of VX at
              * I, I+1 (hundreds/tens) and I+2 (ones). I is unchanged.
@@ -718,7 +972,7 @@ void chip8_cycle(Chip8 *chip8)
                 };
                 for (int k = 0; k < 3; k++) {
                     unsigned int address = (unsigned int)chip8->i + (unsigned int)k;
-                    if (address < CHIP8_MEMORY_SIZE) {
+                    if (address < memory_limit(chip8)) {
                         chip8->memory[address] = digits[k];
                     }
                 }
@@ -731,7 +985,7 @@ void chip8_cycle(Chip8 *chip8)
              * otherwise I is left unchanged. No VF effect. */
             for (int k = 0; k <= x; k++) {
                 unsigned int address = (unsigned int)chip8->i + (unsigned int)k;
-                if (address < CHIP8_MEMORY_SIZE) {
+                if (address < memory_limit(chip8)) {
                     chip8->memory[address] = chip8->v[k];
                 }
             }
@@ -746,7 +1000,7 @@ void chip8_cycle(Chip8 *chip8)
              * otherwise I is left unchanged. No VF effect. */
             for (int k = 0; k <= x; k++) {
                 unsigned int address = (unsigned int)chip8->i + (unsigned int)k;
-                if (address < CHIP8_MEMORY_SIZE) {
+                if (address < memory_limit(chip8)) {
                     chip8->v[k] = chip8->memory[address];
                 }
             }
@@ -756,11 +1010,11 @@ void chip8_cycle(Chip8 *chip8)
             break;
 
         case 0x75:
-            /* FX75 - LD R, Vx (SCHIP, X <= 7): store V0..VX into the RPL
-             * flag registers. X is clamped to the 8 available flags. No VF
-             * effect. Undefined without SCHIP. */
+            /* FX75 - LD R, Vx: store V0..VX into the RPL flag registers.
+             * SCHIP has 8 flags (X is clamped to 7); XO-CHIP exposes all 16.
+             * No VF effect. Undefined without SCHIP. */
             if (chip8->schip) {
-                int last = (x < 7) ? x : 7;
+                int last = chip8->xochip ? x : ((x < 7) ? x : 7);
                 for (int k = 0; k <= last; k++) {
                     chip8->flags[k] = chip8->v[k];
                 }
@@ -770,11 +1024,11 @@ void chip8_cycle(Chip8 *chip8)
             break;
 
         case 0x85:
-            /* FX85 - LD Vx, R (SCHIP, X <= 7): load V0..VX from the RPL
-             * flag registers, clamping X to the 8 available flags. No VF
-             * effect. Undefined without SCHIP. */
+            /* FX85 - LD Vx, R: load V0..VX from the RPL flag registers.
+             * SCHIP clamps X to 7; XO-CHIP exposes all 16. No VF effect.
+             * Undefined without SCHIP. */
             if (chip8->schip) {
-                int last = (x < 7) ? x : 7;
+                int last = chip8->xochip ? x : ((x < 7) ? x : 7);
                 for (int k = 0; k <= last; k++) {
                     chip8->v[k] = chip8->flags[k];
                 }
@@ -806,6 +1060,6 @@ void chip8_frame_end(Chip8 *chip8)
     if (chip8->waiting_for_frame) {
         chip8->waiting_for_frame = false;
         /* The CPU is parked on the DXYN that is waiting: step past it. */
-        chip8->pc = (uint16_t)((chip8->pc + 2) & 0x0FFF);
+        chip8->pc = advance_pc(chip8, chip8->pc, 2);
     }
 }

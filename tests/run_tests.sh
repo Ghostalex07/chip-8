@@ -48,6 +48,7 @@ $CC $CFLAGS -o "$BUILD/fx0a" tests/test_fx0a.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/errors" tests/test_errors.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/catch" tests/test_catch.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/extensions" tests/test_extensions.c src/chip8.c || exit 1
+$CC $CFLAGS -o "$BUILD/xochip" tests/test_xochip.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
     src/rewind.c || exit 1
 
@@ -87,6 +88,15 @@ if "$BUILD/extensions" >"$BUILD/extensions.log"; then
 else
     sed 's/^/  /' "$BUILD/extensions.log"
     fail "schip-extensions"
+fi
+
+# XO-CHIP extensions: 16-bit I/PC, 64 KB data, ranged copy, two planes,
+# long addresses with double-wide skips, scroll-up and pattern audio.
+if "$BUILD/xochip" >"$BUILD/xochip.log"; then
+    pass "xochip-extensions"
+else
+    sed 's/^/  /' "$BUILD/xochip.log"
+    fail "xochip-extensions"
 fi
 
 # Save states: field-exact roundtrip and rejection of corrupt files.

@@ -13,7 +13,7 @@
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.2.0"
+#define VERSION "1.3.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -28,6 +28,7 @@ typedef struct {
     int frames; /* 0 = run until the user quits */
     int rewind_frames; /* snapshot history; 0 disables rewind */
     bool schip;
+    bool xochip;
     bool help;
     bool version;
     bool no_vblank;
@@ -43,6 +44,7 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --cycles N     instructions per frame (default %d)\n", DEFAULT_CYCLES);
     fprintf(out, "  --scale N      window pixels per lores CHIP-8 pixel, min 2 (default %d)\n", DEFAULT_SCALE);
     fprintf(out, "  --schip        enable the CHIP-48/SUPER-CHIP extensions\n");
+    fprintf(out, "  --xo           enable XO-CHIP (color planes, 64 KB, pattern audio)\n");
     fprintf(out, "  --frames N     run N frames and exit (headless smoke test)\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
@@ -78,6 +80,7 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         .frames = 0,
         .rewind_frames = DEFAULT_REWIND,
         .schip = false,
+        .xochip = false,
         .help = false,
         .version = false,
         .no_vblank = false,
@@ -110,6 +113,9 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             continue;
         }
         if (!end_of_options && strcmp(argv[i], "--schip") == 0) {
+            options->schip = true;
+        } else if (!end_of_options && strcmp(argv[i], "--xo") == 0) {
+            options->xochip = true;
             options->schip = true;
         } else if (!end_of_options && strcmp(argv[i], "--cycles") == 0) {
             if (i + 1 >= argc) {
@@ -222,9 +228,11 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
-    /* Install the SCHIP profile first, then apply the user's explicit quirk
-     * flags on top, so --schip --no-vblank and the reverse order agree. */
-    if (options.schip) {
+    /* Install the SCHIP/XO-CHIP profile first, then apply the user's explicit
+     * quirk flags on top, so --schip --no-vblank and the reverse order agree. */
+    if (options.xochip) {
+        chip8_enable_xochip(&chip8);
+    } else if (options.schip) {
         chip8_enable_schip(&chip8);
     }
     if (options.no_vblank) {
@@ -265,6 +273,7 @@ int main(int argc, char **argv)
      * running silently when no device is available. */
     Audio audio;
     audio_init(&audio);
+    audio_set_pattern_mode(&audio, options.xochip);
 
     const char *rom_name = strrchr(options.rom_path, '/');
     const char *backslash = strrchr(options.rom_path, '\\');
@@ -381,6 +390,11 @@ int main(int argc, char **argv)
             chip8_tick_timers(&chip8);
         }
 
+        audio_set_pattern_mode(&audio, chip8.xochip);
+        if (chip8.xochip) {
+            audio_set_pattern(&audio, chip8.audio_pattern);
+            audio_set_pitch(&audio, chip8.audio_pitch);
+        }
         audio_set_beeping(&audio,
                           !paused && !rewinding && chip8.sound_timer > 0);
         display_render(&display, chip8.display);

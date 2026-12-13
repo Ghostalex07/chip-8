@@ -59,3 +59,5 @@ jobs:
             ./chip8 games/catch.ch8 --frames 10
           ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
             ./chip8 games/catch.ch8 --frames 10 --schip
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --frames 10 --xo

@@ -15,6 +15,12 @@ typedef struct {
     SDL_AudioDeviceID device;
     SDL_atomic_t beeping;
     double phase; /* position inside the 440 Hz square wave (0..1) */
+    /* XO-CHIP pattern audio: 16 bytes = 128 one-bit samples played at
+     * 4000*2^((pitch-64)/48) Hz while the buzzer sounds. */
+    bool use_pattern;
+    uint8_t pitch;
+    uint8_t pattern[16];
+    double pattern_position; /* bit position inside the 128-sample loop */
 } Audio;
 
 /* Opens the audio device. A missing device is not fatal: it only prints a
@@ -25,7 +31,17 @@ bool audio_init(Audio *audio);
 /* Turns the tone on or off (called every frame with sound_timer > 0). */
 void audio_set_beeping(Audio *audio, bool beeping);
 
-/* Mutes or unmutes the tone without closing the device. */
+/* Selects the XO-CHIP pattern buffer instead of the fixed 440 Hz square. */
+void audio_set_pattern_mode(Audio *audio, bool enabled);
+
+/* Replaces the 16-byte pattern buffer (XO-CHIP F002). Playback position is
+ * preserved, as the spec requires. */
+void audio_set_pattern(Audio *audio, const uint8_t pattern[16]);
+
+/* Sets the pattern playback pitch (XO-CHIP FX3A). */
+void audio_set_pitch(Audio *audio, uint8_t pitch);
+
+/* Mutes or unmutes output without changing the emulated sound timer. */
 void audio_set_muted(Audio *audio, bool muted);
 
 /* Stops the callback and closes the device. */

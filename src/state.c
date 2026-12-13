@@ -7,7 +7,7 @@
 
 #define STATE_MAGIC "CHIP8ST1"
 #define STATE_MAGIC_SIZE 8
-#define STATE_VERSION 2
+#define STATE_VERSION 3
 
 /* Quirk bits inside the single serialized byte. */
 #define QUIRK_SHIFT_VY 0x01
@@ -165,7 +165,11 @@ bool chip8_save_state(const Chip8 *chip8, const char *path)
          write_u8(file, chip8->schip ? 1 : 0) &&
          write_u8(file, chip8->hires ? 1 : 0) &&
          write_u8(file, chip8->exit_requested ? 1 : 0) &&
-         write_bytes(file, chip8->flags, sizeof chip8->flags);
+         write_bytes(file, chip8->flags, sizeof chip8->flags) &&
+         write_u8(file, chip8->plane_mask) &&
+         write_u8(file, chip8->xochip ? 1 : 0) &&
+         write_u8(file, chip8->audio_pitch) &&
+         write_bytes(file, chip8->audio_pattern, sizeof chip8->audio_pattern);
 
     if (fclose(file) != 0) {
         ok = false;
@@ -218,6 +222,9 @@ bool chip8_load_state(Chip8 *chip8, const char *path)
     uint8_t schip = 0;
     uint8_t hires = 0;
     uint8_t exit_requested = 0;
+    uint8_t xochip = 0;
+    uint8_t plane_mask = 0;
+    uint8_t audio_pitch = 0;
     uint8_t key_bytes[CHIP8_KEY_COUNT];
     uint32_t reserved = 0;
 
@@ -243,7 +250,11 @@ bool chip8_load_state(Chip8 *chip8, const char *path)
          read_u8(file, &schip) &&
          read_u8(file, &hires) &&
          read_u8(file, &exit_requested) &&
-         read_bytes(file, loaded.flags, sizeof loaded.flags);
+         read_bytes(file, loaded.flags, sizeof loaded.flags) &&
+         read_u8(file, &plane_mask) &&
+         read_u8(file, &xochip) &&
+         read_u8(file, &audio_pitch) &&
+         read_bytes(file, loaded.audio_pattern, sizeof loaded.audio_pattern);
 
     if (!ok) {
         fprintf(stderr, "Invalid state file '%s': truncated\n", path);
@@ -264,17 +275,21 @@ bool chip8_load_state(Chip8 *chip8, const char *path)
         fprintf(stderr, "Invalid state file '%s': bad reserved field\n", path);
         return false;
     }
-    if (loaded.pc > 0x0FFF || loaded.sp >= CHIP8_STACK_DEPTH ||
+    if ((xochip == 0 && loaded.pc > 0x0FFF) ||
+        loaded.sp >= CHIP8_STACK_DEPTH ||
         waiting_for_key > 1 || waiting_for_frame > 1 ||
-        schip > 1 || hires > 1 || exit_requested > 1 ||
+        schip > 1 || xochip > 1 || hires > 1 || exit_requested > 1 ||
+        plane_mask > 3 ||
         (waiting_key >= CHIP8_KEY_COUNT && waiting_key != 0xFF) ||
         (waiting_for_key != 0 && waiting_key >= CHIP8_KEY_COUNT) ||
-        (hires != 0 && schip == 0)) {
+        (hires != 0 && schip == 0) ||
+        (xochip != 0 && schip == 0) ||
+        (xochip == 0 && plane_mask != 1)) {
         fprintf(stderr, "Invalid state file '%s': field out of range\n", path);
         return false;
     }
     for (int pixel = 0; pixel < CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT; pixel++) {
-        if (loaded.display[pixel] > 1) {
+        if (loaded.display[pixel] > 3) {
             fprintf(stderr, "Invalid state file '%s': field out of range\n", path);
             return false;
         }
@@ -291,8 +306,10 @@ bool chip8_load_state(Chip8 *chip8, const char *path)
     loaded.waiting_for_frame = waiting_for_frame != 0;
     loaded.waiting_key = (waiting_key == 0xFF) ? -1 : (int)waiting_key;
     loaded.schip = schip != 0;
-    loaded.hires = hires != 0;
+    loaded.xochip = xochip != 0;    loaded.hires = hires != 0;
     loaded.exit_requested = exit_requested != 0;
+    loaded.plane_mask = plane_mask;
+    loaded.audio_pitch = audio_pitch;
     if (!unpack_quirks(quirk_bits, &loaded.quirks)) {
         fprintf(stderr, "Invalid state file '%s': bad quirk flags\n", path);
         return false;

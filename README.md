@@ -16,7 +16,10 @@ core can be tested headless.
 - The five original COSMAC VIP quirks, switchable at runtime
 - Optional CHIP-48 / SUPER-CHIP extensions (`--schip`): 128×64 hires
   mode, 16×16 sprites, scrolling, big font, HP48 flags and `00FD` exit
-- 440 Hz square-wave audio while a ROM's sound timer runs
+- Optional XO-CHIP extensions (`--xo`): two colour planes, 64 KB of data
+  memory, 16-bit `I`/`PC`, scroll-up and pattern audio
+- 440 Hz square-wave audio (or XO-CHIP pattern playback) while a ROM's
+  sound timer runs
 - Hex keypad mapped positionally over a QWERTY keyboard
 - Fullscreen, pause and mute controls; resizable window with integer
   scaling
@@ -59,6 +62,7 @@ make clean
 | `--cycles N`  | Instructions executed per frame (N × 60 = CPU Hz)         | 10 (~600 Hz) |
 | `--scale N`   | Window pixels per lores CHIP-8 pixel (minimum 2)          | 10 (640×320 window) |
 | `--schip`     | Enable the CHIP-48 / SUPER-CHIP extensions                | off |
+| `--xo`        | Enable XO-CHIP (implies `--schip`)                        | off |
 | `--frames N`  | Render N frames and exit (headless smoke test)            | run forever |
 | `--rewind N`  | Frames of rewind history kept in memory, 0 disables       | 600 (10 s) |
 | `--help`      | Show usage and exit                                       | — |
@@ -95,12 +99,13 @@ to the loaded state.
 
 Holding `Backspace` steps back one frame at a time through an in-memory
 ring buffer of whole-machine snapshots (one per rendered frame, 60 per
-second by default). Each snapshot is a full `Chip8` (about 12 KB), so the
-default 600 frames take roughly 7 MiB; `--rewind 3600` allocates about
-43 MiB up front. Raise or lower the depth with `--rewind N` (maximum 3600
-frames) or set it to 0 to disable rewind and save the allocation. Save
-states store the same machine fields, so they survive between runs; rewind
-snapshots are process-local and are never written to disk.
+second by default). Each snapshot is a full `Chip8` (about 72 KiB with the
+64 KB data memory), so the default 600 frames take roughly 42 MiB;
+`--rewind 3600` allocates about 254 MiB up front. Raise or lower the depth
+with `--rewind N` (maximum 3600 frames) or set it to 0 to disable rewind
+and save the allocation. Save states store the same machine fields, so
+they survive between runs; rewind snapshots are process-local and are
+never written to disk.
 
 ### Quirk flags
 
@@ -142,14 +147,43 @@ The framebuffer is physically 128×64; lores mode is drawn as 2×2 blocks,
 so a mode switch keeps existing pixels on screen. Scrolling follows the
 behavior used by Octo and the Timendus suite (lores scrolls of 4 logical
 pixels, `00Cn` of N); the legacy HP48 two-pixel lores scroll is not
-emulated. `DXY0` follows SUPER-CHIP 1.1 (hires only); Octo's low-resolution
-16×16 variant is not implemented. XO-CHIP (bitplanes, audio patterns, long
-`I`) is out of scope.
+emulated. `DXY0` follows SUPER-CHIP 1.1 (hires only) without `--xo`.
 
 `FX29` points at the big font when `--schip` is enabled and `VX` is
 `0x10..0x19`; otherwise it uses the small font. `00Cn`, scrolling, big
 font and the flags are no-ops (or unknown opcodes) when `--schip` is off,
 so plain CHIP-8 behavior is unchanged.
+
+## XO-CHIP extensions
+
+`--xo` (which implies `--schip`) enables the XO-CHIP extensions: a second
+drawing plane (four colours), 64 KB of data memory addressable through
+`I`, a 16-bit `I` and `PC`, and pattern-based audio. With `--xo` off every
+XO-CHIP opcode is an unknown instruction, so plain CHIP-8 and SCHIP
+programs behave exactly as before.
+
+| Opcode      | Behavior                                                     |
+|-------------|--------------------------------------------------------------|
+| `00DN`      | Scroll up by N logical pixels (2N physical in lores)         |
+| `5XY2`      | Save `VX..VY` to memory starting at `I`; order preserved, no `I` increment |
+| `5XY3`      | Load `VX..VY` from memory starting at `I`; order preserved, no `I` increment |
+| `F000 NNNN` | Load `I` with a 16-bit address (double-wide instruction)      |
+| `FN01`      | Select drawing planes by bitmask: 0, plane 1, plane 2 or both |
+| `F002`      | Copy 16 bytes starting at `I` into the audio pattern buffer    |
+| `FX3A`      | Set the audio pattern pitch from `VX`                        |
+
+XO-CHIP also changes some existing instructions: conditional skips step
+over the whole 4-byte `F000 NNNN`; `00E0`, `DXYN` and the scroll
+instructions only affect the selected plane(s); `00FE`/`00FF` clear the
+screen when switching mode; `FX75`/`FX85` cover all 16 flags; `DXY0` draws
+16×16 in lores too; and `FX30` addresses glyphs `0`-`F`.
+
+Plane 1 is drawn white, plane 2 cyan, and overlaps yellow. Audio patterns
+are 16 bytes (128 one-bit samples) played at
+`4000·2^((pitch-64)/48)` Hz while the buzzer runs; the default pattern is
+silent. Jumps and calls still encode 12-bit addresses, so the extra memory
+is mainly for sprites, fonts and audio data. Save states grow to about
+72 KiB, and rewind memory scales with it.
 
 ## Key mapping
 
@@ -186,7 +220,7 @@ No third-party ROMs are included (see `roms/README.md`). Good sources:
   with previews and control notes for each program
 - [Public domain pack](https://archive.org/details/Chip-8RomsThatAreInThePublicDomain)
 
-SUPER-CHIP programs need `--schip`.
+SUPER-CHIP programs need `--schip`; XO-CHIP programs need `--xo`.
 
 ## Tests
 
@@ -196,7 +230,8 @@ make test
 
 This always runs the bundled tests: `tests/test_errors.c` (error
 handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
-(the CHIP-48/SUPER-CHIP instructions), `tests/test_state.c` (save-state
+(the CHIP-48/SUPER-CHIP instructions), `tests/test_xochip.c` (the XO-CHIP
+instructions and plane behaviour), `tests/test_state.c` (save-state
 roundtrip and corrupt-file rejection, rewind ring buffer), and
 `tests/test_catch.c` (plays CATCH end to end). If the Timendus suite is
 available it also runs every test ROM and checks the rendered

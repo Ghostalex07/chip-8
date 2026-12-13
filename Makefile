@@ -12,7 +12,7 @@ HEADERS  = $(wildcard src/*.h)
 all: $(BIN)
 
 $(BIN): $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $(OBJ) $(SDL_LIBS)
+	$(CC) $(CFLAGS) -o $@ $(OBJ) $(SDL_LIBS) -lm
 
 src/%.o: src/%.c $(HEADERS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -c -o $@ $<
