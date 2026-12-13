@@ -15,6 +15,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
+    uint32_t palette[4]; /* ARGB colours: background, plane 1, plane 2, both */
 } Display;
 
 /* Creates the window (64*scale x 32*scale, resizable). Returns false on
@@ -30,9 +31,16 @@ void display_toggle_fullscreen(Display *display);
 /* Sets the window title (the caller includes ROM name and status). */
 void display_set_title(Display *display, const char *title);
 
+/* Colour presets: white, green, amber and blue. Index 0 is the default. */
+int display_palette_count(void);
+const char *display_palette_name(int index);
+int display_palette_find(const char *name); /* -1 when unknown */
+void display_set_palette(Display *display, int index);
+
 /* Writes the current framebuffer as a 128x64 BMP using the display palette.
  * Returns false and reports an error on failure. */
-bool display_save_bmp(const uint8_t *framebuffer, const char *path);
+bool display_save_bmp(const Display *display, const uint8_t *framebuffer,
+                      const char *path);
 
 /* Releases window, renderer and texture. */
 void display_destroy(Display *display);

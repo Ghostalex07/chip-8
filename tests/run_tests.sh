@@ -49,6 +49,7 @@ $CC $CFLAGS -o "$BUILD/errors" tests/test_errors.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/catch" tests/test_catch.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/extensions" tests/test_extensions.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/xochip" tests/test_xochip.c src/chip8.c || exit 1
+$CC $CFLAGS -o "$BUILD/disasm" tests/test_disasm.c src/chip8.c src/disasm.c || exit 1
 $CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
     src/rewind.c || exit 1
 $CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
@@ -99,6 +100,14 @@ if "$BUILD/xochip" >"$BUILD/xochip.log"; then
 else
     sed 's/^/  /' "$BUILD/xochip.log"
     fail "xochip-extensions"
+fi
+
+# Disassembler: every opcode family and the XO double-wide instruction.
+if "$BUILD/disasm" >"$BUILD/disasm.log"; then
+    pass "disassembler"
+else
+    sed 's/^/  /' "$BUILD/disasm.log"
+    fail "disassembler"
 fi
 
 # Save states: field-exact roundtrip and rejection of corrupt files.

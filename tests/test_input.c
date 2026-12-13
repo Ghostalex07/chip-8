@@ -66,6 +66,9 @@ int main(void)
     press(&input, SDL_SCANCODE_F12, KMOD_NONE);
     check(input.screenshot, "F12 requests a screenshot");
 
+    press(&input, SDL_SCANCODE_F3, KMOD_NONE);
+    check(input.cycle_palette, "F3 cycles the palette");
+
     press(&input, SDL_SCANCODE_F5, KMOD_NONE);
     check(input.save_state, "F5 saves a state");
     press(&input, SDL_SCANCODE_F9, KMOD_NONE);
@@ -98,6 +101,23 @@ int main(void)
 
     press(&input, SDL_SCANCODE_ESCAPE, KMOD_NONE);
     check(input.quit, "Esc quits");
+
+    SDL_Event focus;
+    SDL_zero(focus);
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    SDL_PushEvent(&focus);
+    input_poll(&input);
+    check(!input.focus_lost,
+          "focus loss without a prior gain is ignored (headless)");
+
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    SDL_PushEvent(&focus);
+    input_poll(&input);
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    SDL_PushEvent(&focus);
+    input_poll(&input);
+    check(input.focus_lost, "focus loss requests autopause");
 
     input_close(&input);
     SDL_Quit();

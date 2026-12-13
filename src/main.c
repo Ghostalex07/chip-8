@@ -9,12 +9,13 @@
 
 #include "audio.h"
 #include "chip8.h"
+#include "disasm.h"
 #include "display.h"
 #include "input.h"
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.4.0"
+#define VERSION "1.5.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -32,6 +33,10 @@ typedef struct {
     bool xochip;
     bool show_fps;
     const char *screenshot_path; /* BMP written when the emulator exits */
+    const char *trace_path;      /* instruction trace file ("-" = stdout) */
+    int bench_cycles;            /* > 0: headless benchmark, then exit */
+    const char *palette_name;    /* white/green/amber/blue */
+    bool autopause;              /* pause when the window loses focus */
     bool help;
     bool version;
     bool no_vblank;
@@ -51,6 +56,10 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --frames N     run N frames and exit (headless smoke test)\n");
     fprintf(out, "  --fps          show the measured frame rate in the title\n");
     fprintf(out, "  --screenshot P write a BMP of the final frame to P and exit\n");
+    fprintf(out, "  --trace P      write an instruction trace to P (\"-\" = stdout)\n");
+    fprintf(out, "  --bench N      run N cycles headless, print the speed and exit\n");
+    fprintf(out, "  --palette NAME white, green, amber or blue (default white)\n");
+    fprintf(out, "  --no-autopause don't pause when the window loses focus\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
@@ -90,6 +99,10 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         .xochip = false,
         .show_fps = false,
         .screenshot_path = NULL,
+        .trace_path = NULL,
+        .bench_cycles = 0,
+        .palette_name = NULL,
+        .autopause = true,
         .help = false,
         .version = false,
         .no_vblank = false,
@@ -128,6 +141,32 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             options->schip = true;
         } else if (!end_of_options && strcmp(argv[i], "--fps") == 0) {
             options->show_fps = true;
+        } else if (!end_of_options && strcmp(argv[i], "--trace") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --trace\n");
+                return false;
+            }
+            i++;
+            options->trace_path = argv[i];
+        } else if (!end_of_options && strcmp(argv[i], "--palette") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --palette\n");
+                return false;
+            }
+            i++;
+            options->palette_name = argv[i];
+        } else if (!end_of_options && strcmp(argv[i], "--no-autopause") == 0) {
+            options->autopause = false;
+        } else if (!end_of_options && strcmp(argv[i], "--bench") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing value for --bench\n");
+                return false;
+            }
+            i++;
+            if (!parse_positive_int("--bench", argv[i], 1, INT_MAX,
+                                    &options->bench_cycles)) {
+                return false;
+            }
         } else if (!end_of_options && strcmp(argv[i], "--screenshot") == 0) {
             if (i + 1 >= argc || argv[i + 1][0] == '\0') {
                 fprintf(stderr, "Missing value for --screenshot\n");
@@ -292,6 +331,36 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    if (options.palette_name != NULL &&
+        display_palette_find(options.palette_name) < 0) {
+        fprintf(stderr, "Unknown palette '%s' (available:", options.palette_name);
+        for (int k = 0; k < display_palette_count(); k++) {
+            fprintf(stderr, " %s", display_palette_name(k));
+        }
+        fprintf(stderr, ")\n");
+        return EXIT_FAILURE;
+    }
+
+    if (options.bench_cycles > 0) {
+        const Uint64 start = SDL_GetPerformanceCounter();
+        for (int i = 0; i < options.bench_cycles; i++) {
+            chip8_cycle(&chip8);
+            if (i % options.cycles == options.cycles - 1) {
+                chip8_frame_end(&chip8);
+                chip8_tick_timers(&chip8);
+            }
+        }
+        const Uint64 end = SDL_GetPerformanceCounter();
+        const double seconds = (double)(end - start) /
+                               (double)SDL_GetPerformanceFrequency();
+        const double mhz = seconds > 0.0
+                               ? (double)options.bench_cycles / seconds / 1e6
+                               : 0.0;
+        printf("bench: %d cycles in %.3f s (%.2f MHz)\n",
+               options.bench_cycles, seconds, mhz);
+        return EXIT_SUCCESS;
+    }
+
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "Could not initialize SDL: %s\n", SDL_GetError());
         return EXIT_FAILURE;
@@ -302,9 +371,34 @@ int main(int argc, char **argv)
         SDL_Quit();
         return EXIT_FAILURE;
     }
+    int palette_index = 0;
+    if (options.palette_name != NULL) {
+        palette_index = display_palette_find(options.palette_name);
+        display_set_palette(&display, palette_index);
+    }
+
+    FILE *trace = NULL;
+    if (options.trace_path != NULL) {
+        trace = strcmp(options.trace_path, "-") == 0
+                    ? stdout
+                    : fopen(options.trace_path, "w");
+        if (trace == NULL) {
+            fprintf(stderr, "Could not open trace file '%s'\n", options.trace_path);
+            display_destroy(&display);
+            SDL_Quit();
+            return EXIT_FAILURE;
+        }
+    }
 
     Input input;
     input_init(&input);
+
+    /* Headless video drivers never own focus: their synthetic gain/loss
+     * events must not pause automated runs (--frames, --screenshot). */
+    const char *video_driver = SDL_GetCurrentVideoDriver();
+    const bool autopause_supported =
+        video_driver != NULL && strcmp(video_driver, "dummy") != 0 &&
+        strcmp(video_driver, "offscreen") != 0;
 
     /* Audio is optional: audio_init() only warns and leaves the emulator
      * running silently when no device is available. */
@@ -383,6 +477,21 @@ int main(int argc, char **argv)
         if (input.quit) {
             break;
         }
+        if (options.autopause && autopause_supported && input.focus_lost &&
+            !paused) {
+            paused = true;
+            set_status(status, sizeof status, &status_frames, "autopause");
+        }
+        input.focus_lost = false;
+        if (input.cycle_palette) {
+            input.cycle_palette = false;
+            palette_index = (palette_index + 1) % display_palette_count();
+            display_set_palette(&display, palette_index);
+            char message[32];
+            snprintf(message, sizeof message, "palette: %s",
+                     display_palette_name(palette_index));
+            set_status(status, sizeof status, &status_frames, message);
+        }
         if (input.toggle_fullscreen) {
             display_toggle_fullscreen(&display);
             input.toggle_fullscreen = false;
@@ -424,7 +533,7 @@ int main(int argc, char **argv)
             char name[64];
             screenshot_name(name, sizeof name);
             set_status(status, sizeof status, &status_frames,
-                       display_save_bmp(chip8.display, name) ? "screenshot saved"
+                       display_save_bmp(&display, chip8.display, name) ? "screenshot saved"
                                                             : "screenshot failed");
         }
         if (input.save_slot != 0) {
@@ -497,6 +606,11 @@ int main(int argc, char **argv)
                                    ? options.cycles * 8
                                    : options.cycles;
             for (int i = 0; i < cycles; i++) {
+                if (trace != NULL) {
+                    char line[128];
+                    chip8_disassemble(&chip8, chip8.pc, line, sizeof line);
+                    fprintf(trace, "%04X  %s\n", (unsigned)chip8.pc, line);
+                }
                 chip8_cycle(&chip8);
             }
             chip8_tick_timers(&chip8);
@@ -549,7 +663,12 @@ int main(int argc, char **argv)
 
     bool exit_ok = true;
     if (options.screenshot_path != NULL) {
-        exit_ok = display_save_bmp(chip8.display, options.screenshot_path);
+        exit_ok = display_save_bmp(&display, chip8.display, options.screenshot_path);
+    }
+    if (trace != NULL && trace != stdout) {
+        fclose(trace);
+    } else if (trace == stdout) {
+        fflush(stdout);
     }
     input_close(&input);
     audio_close(&audio);

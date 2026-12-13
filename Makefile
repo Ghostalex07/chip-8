@@ -4,8 +4,8 @@ SDL_CFLAGS := $(shell sdl2-config --cflags)
 SDL_LIBS   := $(shell sdl2-config --libs)
 
 BIN      = chip8
-SRC      = src/main.c src/chip8.c src/display.c src/input.c src/audio.c \
-           src/state.c src/rewind.c
+SRC      = src/main.c src/chip8.c src/disasm.c src/display.c src/input.c \
+           src/audio.c src/state.c src/rewind.c
 OBJ      = $(SRC:.c=.o)
 HEADERS  = $(wildcard src/*.h)
 

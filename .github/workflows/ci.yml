@@ -19,6 +19,9 @@ jobs:
       - name: Build with -Werror
         run: make clean && make CFLAGS="-std=c99 -Wall -Wextra -pedantic -O2 -Werror"
 
+      - name: Headless benchmark
+        run: ./chip8 games/catch.ch8 --bench 100000
+
   test:
     name: Tests
     runs-on: ubuntu-latest

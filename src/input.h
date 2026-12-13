@@ -9,8 +9,9 @@
 
 /*
  * Keyboard and game controller: translates both to the CHIP-8 hex keypad
- * and detects the emulator shortcuts (ESC, F11/Alt+Enter, Space, M, F4,
- * F5, F9, F12, Tab, N, volume, Backspace and the numbered state slots).
+ * and detects the emulator shortcuts (ESC, F3 palette, F11/Alt+Enter,
+ * Space, M, F4, F5, F9, F12, Tab, N, volume, Backspace and the numbered
+ * state slots).
  */
 typedef struct {
     bool keys[CHIP8_KEY_COUNT]; /* true = pressed (keyboard or controller) */
@@ -22,6 +23,9 @@ typedef struct {
     bool load_state;            /* F9 was pressed */
     bool reset;                 /* F4 was pressed */
     bool screenshot;            /* F12 was pressed */
+    bool cycle_palette;         /* F3 was pressed */
+    bool focus_lost;            /* the window lost keyboard focus */
+    bool had_focus;             /* focus was gained at least once */
     bool step_frame;            /* N was pressed while paused */
     bool fast_forward_held;     /* Tab or the right shoulder is held */
     bool volume_up;             /* = / keypad + was pressed */

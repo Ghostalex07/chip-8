@@ -66,11 +66,17 @@ stay SDL-free so it can run headless in test harnesses.
   `main.c`, BMP writing in `display.c`, volume and pattern playback in
   `audio.c`, keyboard/controller mapping in `input.c`. The core never
   learns about files, windows or game controllers.
+- Tooling: `src/disasm.c` is SDL-free and returns the instruction size
+  (4 for XO `F000 NNNN`); `--trace` uses it before each `chip8_cycle`.
+  `--bench` must run before `SDL_Init` so it stays windowless. Palettes
+  live in `display.c` and also colour screenshots. Autopause is ignored
+  on the dummy/offscreen video drivers so `--frames` runs never stall.
 - Verification: `make test` runs the bundled harnesses always
   (`tests/test_errors.c` locks the error conventions, 12-bit PC wrap,
   dedup and ROM-load failures; `tests/test_extensions.c` covers the
   SCHIP opcodes; `tests/test_xochip.c` covers the XO-CHIP opcodes, planes
-  and audio pattern state; `tests/test_state.c` covers save/load and
+  and audio pattern state; `tests/test_disasm.c` covers the disassembler;
+  `tests/test_state.c` covers save/load and
   rewind; `tests/test_input.c` covers the keyboard shortcuts) plus
   `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by

@@ -24,7 +24,10 @@ core can be tested headless.
 - Fullscreen, pause and mute controls; resizable window with integer
   scaling
 - Quality of life: `F4` reset, `Tab` fast-forward, `N` frame step (while
-  paused), `F12` screenshots, `-`/`=` volume and an optional FPS counter
+  paused), `F12` screenshots, `-`/`=` volume, four colour palettes (`F3`)
+  and an optional FPS counter
+- Developer tooling: instruction disassembler, `--trace` execution log and
+  a headless `--bench` cycle benchmark
 - Game controller support (d-pad or left stick, face buttons and Start)
 - Save states (`F5`/`F9`), nine numbered slots and up to 60 seconds of
   rewind history (hold `Backspace`)
@@ -69,6 +72,10 @@ make clean
 | `--frames N`  | Render N frames and exit (headless smoke test)            | run forever |
 | `--fps`       | Show the measured frame rate in the window title          | off |
 | `--screenshot P` | Write a BMP of the last frame to P, then exit          | off |
+| `--trace P`   | Write an instruction trace to P (`-` means stdout)        | off |
+| `--bench N`   | Run N cycles headless, print cycles/s and exit            | off |
+| `--palette N` | Palette: `white`, `green`, `amber` or `blue`              | white |
+| `--no-autopause` | Keep running when the window loses focus              | autopause on |
 | `--rewind N`  | Frames of rewind history kept in memory, 0 disables       | 600 (10 s) |
 | `--help`      | Show usage and exit                                       | — |
 | `--version`   | Show the version and exit                                 | — |
@@ -89,6 +96,7 @@ Example:
 | `N`                  | Run one frame while paused   |
 | `F4`                 | Reset the machine            |
 | `M`                  | Mute / unmute                |
+| `F3`                 | Cycle colour palette         |
 | `-` / `=`            | Volume down / up (0–4)       |
 | `F5`                 | Save state                   |
 | `F9`                 | Load state                   |
@@ -97,6 +105,16 @@ Example:
 | `F12`                | Save a BMP screenshot        |
 | `Backspace` (hold)   | Rewind                       |
 | `Esc`                | Quit (or close the window)   |
+
+### Tooling: trace, palette and benchmark
+
+`--trace FILE` writes one line per executed instruction (`PC`, mnemonic and
+operands), with XO-CHIP's double-wide `F000 NNNN` shown as a single
+instruction. Use `--trace -` to print it on stdout. `F3` cycles the colour
+palette at runtime and `--palette` picks one at startup; the choice also
+applies to screenshots. `--bench N` runs N cycles without opening a window
+and prints the emulated speed, which is handy when changing the core.
+`--no-autopause` disables the default pause when the window loses focus.
 
 ### Game controller
 
@@ -255,7 +273,8 @@ make test
 This always runs the bundled tests: `tests/test_errors.c` (error
 handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
 (the CHIP-48/SUPER-CHIP instructions), `tests/test_xochip.c` (the XO-CHIP
-instructions and plane behaviour), `tests/test_state.c` (save-state
+instructions and plane behaviour), `tests/test_disasm.c` (every opcode
+family plus the XO double-wide form), `tests/test_state.c` (save-state
 roundtrip and corrupt-file rejection, rewind ring buffer),
 `tests/test_input.c` (keyboard shortcut mapping) and
 `tests/test_catch.c` (plays CATCH end to end). If the Timendus suite is

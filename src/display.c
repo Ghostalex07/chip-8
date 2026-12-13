@@ -4,15 +4,53 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* XO-CHIP colour planes: background, plane 1 (white), plane 2 (cyan) and
- * the overlap (yellow). Plain CHIP-8 only produces entries 0 and 1. */
-static const uint32_t display_palette[4] = {
-    0xFF000000u, 0xFFFFFFFFu, 0xFF00E5FFu, 0xFFFFE14Du,
+/* Colour presets: background, plane 1, plane 2, both planes. */
+static const struct {
+    const char *name;
+    uint32_t colors[4];
+} display_palettes[] = {
+    { "white", { 0xFF000000u, 0xFFFFFFFFu, 0xFF00E5FFu, 0xFFFFE14Du } },
+    { "green", { 0xFF0B1A0Bu, 0xFF77FF77u, 0xFF33AA33u, 0xFFCCFFCCu } },
+    { "amber", { 0xFF1A0F00u, 0xFFFFB000u, 0xFFFF6600u, 0xFFFFE080u } },
+    { "blue",  { 0xFF000A1Au, 0xFF66CCFFu, 0xFF3366FFu, 0xFFB3E6FFu } },
 };
+
+int display_palette_count(void)
+{
+    return (int)(sizeof display_palettes / sizeof display_palettes[0]);
+}
+
+const char *display_palette_name(int index)
+{
+    if (index < 0 || index >= display_palette_count()) {
+        return "white";
+    }
+    return display_palettes[index].name;
+}
+
+int display_palette_find(const char *name)
+{
+    for (int k = 0; k < display_palette_count(); k++) {
+        if (strcmp(name, display_palettes[k].name) == 0) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+void display_set_palette(Display *display, int index)
+{
+    if (index < 0 || index >= display_palette_count()) {
+        index = 0;
+    }
+    memcpy(display->palette, display_palettes[index].colors,
+           sizeof display->palette);
+}
 
 bool display_init(Display *display, int scale)
 {
     memset(display, 0, sizeof(*display));
+    display_set_palette(display, 0);
 
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "Could not initialize SDL video: %s\n", SDL_GetError());
@@ -77,7 +115,7 @@ void display_render(Display *display, const uint8_t *framebuffer)
     const size_t count = sizeof(pixels) / sizeof(pixels[0]);
 
     for (size_t k = 0; k < count; k++) {
-        pixels[k] = display_palette[framebuffer[k] & 0x03];
+        pixels[k] = display->palette[framebuffer[k] & 0x03];
     }
 
     if (SDL_UpdateTexture(display->texture, NULL, pixels,
@@ -104,7 +142,8 @@ void display_set_title(Display *display, const char *title)
     SDL_SetWindowTitle(display->window, title);
 }
 
-bool display_save_bmp(const uint8_t *framebuffer, const char *path)
+bool display_save_bmp(const Display *display, const uint8_t *framebuffer,
+                      const char *path)
 {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(
         0, CHIP8_SCREEN_WIDTH, CHIP8_SCREEN_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -118,7 +157,7 @@ bool display_save_bmp(const uint8_t *framebuffer, const char *path)
     for (int y = 0; y < CHIP8_SCREEN_HEIGHT; y++) {
         for (int x = 0; x < CHIP8_SCREEN_WIDTH; x++) {
             pixels[y * pitch + x] =
-                display_palette[framebuffer[y * CHIP8_SCREEN_WIDTH + x] & 0x03];
+                display->palette[framebuffer[y * CHIP8_SCREEN_WIDTH + x] & 0x03];
         }
     }
     const bool ok = SDL_SaveBMP(surface, path) == 0;

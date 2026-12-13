@@ -108,6 +108,9 @@ static void handle_key_down(Input *input, const SDL_KeyboardEvent *key)
     case SDL_SCANCODE_F12:
         input->screenshot = true;
         break;
+    case SDL_SCANCODE_F3:
+        input->cycle_palette = true;
+        break;
     case SDL_SCANCODE_SPACE:
         input->toggle_pause = true;
         break;
@@ -242,7 +245,9 @@ void input_poll(Input *input)
             break;
 
         case SDL_WINDOWEVENT:
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                input->had_focus = true;
+            } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 /* A key released while another window has focus never
                  * reaches us, so clear the pad (FX0A would otherwise
                  * wait for a release that already happened). */
@@ -251,6 +256,10 @@ void input_poll(Input *input)
                 input->controller_rewind = false;
                 input->keyboard_fast_forward = false;
                 input->controller_fast_forward = false;
+                /* Only autopause if the window ever had focus: headless
+                 * drivers never gain it and must keep running. */
+                input->focus_lost = input->had_focus;
+                input->had_focus = false;
             }
             break;
 
