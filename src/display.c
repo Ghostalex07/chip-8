@@ -4,6 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* XO-CHIP colour planes: background, plane 1 (white), plane 2 (cyan) and
+ * the overlap (yellow). Plain CHIP-8 only produces entries 0 and 1. */
+static const uint32_t display_palette[4] = {
+    0xFF000000u, 0xFFFFFFFFu, 0xFF00E5FFu, 0xFFFFE14Du,
+};
+
 bool display_init(Display *display, int scale)
 {
     memset(display, 0, sizeof(*display));
@@ -67,16 +73,11 @@ bool display_init(Display *display, int scale)
 
 void display_render(Display *display, const uint8_t *framebuffer)
 {
-    /* XO-CHIP colour planes: background, plane 1 (white), plane 2 (cyan) and
-     * the overlap (yellow). Plain CHIP-8 only produces entries 0 and 1. */
-    static const uint32_t palette[4] = {
-        0xFF000000u, 0xFFFFFFFFu, 0xFF00E5FFu, 0xFFFFE14Du,
-    };
     uint32_t pixels[CHIP8_SCREEN_WIDTH * CHIP8_SCREEN_HEIGHT];
     const size_t count = sizeof(pixels) / sizeof(pixels[0]);
 
     for (size_t k = 0; k < count; k++) {
-        pixels[k] = palette[framebuffer[k] & 0x03];
+        pixels[k] = display_palette[framebuffer[k] & 0x03];
     }
 
     if (SDL_UpdateTexture(display->texture, NULL, pixels,
@@ -101,6 +102,32 @@ void display_toggle_fullscreen(Display *display)
 void display_set_title(Display *display, const char *title)
 {
     SDL_SetWindowTitle(display->window, title);
+}
+
+bool display_save_bmp(const uint8_t *framebuffer, const char *path)
+{
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(
+        0, CHIP8_SCREEN_WIDTH, CHIP8_SCREEN_HEIGHT, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (surface == NULL) {
+        fprintf(stderr, "Could not create the screenshot surface: %s\n",
+                SDL_GetError());
+        return false;
+    }
+    const int pitch = surface->pitch / (int)sizeof(uint32_t);
+    uint32_t *pixels = (uint32_t *)surface->pixels;
+    for (int y = 0; y < CHIP8_SCREEN_HEIGHT; y++) {
+        for (int x = 0; x < CHIP8_SCREEN_WIDTH; x++) {
+            pixels[y * pitch + x] =
+                display_palette[framebuffer[y * CHIP8_SCREEN_WIDTH + x] & 0x03];
+        }
+    }
+    const bool ok = SDL_SaveBMP(surface, path) == 0;
+    if (!ok) {
+        fprintf(stderr, "Could not save the screenshot '%s': %s\n",
+                path, SDL_GetError());
+    }
+    SDL_FreeSurface(surface);
+    return ok;
 }
 
 void display_destroy(Display *display)

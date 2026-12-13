@@ -30,6 +30,10 @@ void display_toggle_fullscreen(Display *display);
 /* Sets the window title (the caller includes ROM name and status). */
 void display_set_title(Display *display, const char *title);
 
+/* Writes the current framebuffer as a 128x64 BMP using the display palette.
+ * Returns false and reports an error on failure. */
+bool display_save_bmp(const uint8_t *framebuffer, const char *path);
+
 /* Releases window, renderer and texture. */
 void display_destroy(Display *display);
 

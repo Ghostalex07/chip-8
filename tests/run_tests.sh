@@ -51,6 +51,8 @@ $CC $CFLAGS -o "$BUILD/extensions" tests/test_extensions.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/xochip" tests/test_xochip.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
     src/rewind.c || exit 1
+$CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
+    src/input.c src/chip8.c $(sdl2-config --libs) || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
 # is the source of truth, games/catch.ch8 the build product.
@@ -118,6 +120,15 @@ else
     sed 's/^/  /' "$BUILD/catch.log"
     sed 's/^/  /' "$BUILD/catch.err"
     fail "catch-game"
+fi
+
+# Keyboard shortcuts and gamepad-less input initialization.
+if "$BUILD/input" >"$BUILD/input.log" 2>"$BUILD/input.err"; then
+    pass "input-shortcuts"
+else
+    sed 's/^/  /' "$BUILD/input.log"
+    sed 's/^/  /' "$BUILD/input.err"
+    fail "input-shortcuts"
 fi
 
 echo "== chip-8-test-suite =="

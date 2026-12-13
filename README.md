@@ -23,8 +23,11 @@ core can be tested headless.
 - Hex keypad mapped positionally over a QWERTY keyboard
 - Fullscreen, pause and mute controls; resizable window with integer
   scaling
-- Save states (`F5`/`F9`) and up to 60 seconds of rewind history
-  (hold `Backspace`)
+- Quality of life: `F4` reset, `Tab` fast-forward, `N` frame step (while
+  paused), `F12` screenshots, `-`/`=` volume and an optional FPS counter
+- Game controller support (d-pad or left stick, face buttons and Start)
+- Save states (`F5`/`F9`), nine numbered slots and up to 60 seconds of
+  rewind history (hold `Backspace`)
 - Headless test harness that verifies the core against the
   [Timendus chip-8-test-suite](https://github.com/Timendus/chip8-test-suite)
 - An original bundled mini-game, `games/catch.ch8`, assembled from
@@ -64,6 +67,8 @@ make clean
 | `--schip`     | Enable the CHIP-48 / SUPER-CHIP extensions                | off |
 | `--xo`        | Enable XO-CHIP (implies `--schip`)                        | off |
 | `--frames N`  | Render N frames and exit (headless smoke test)            | run forever |
+| `--fps`       | Show the measured frame rate in the window title          | off |
+| `--screenshot P` | Write a BMP of the last frame to P, then exit          | off |
 | `--rewind N`  | Frames of rewind history kept in memory, 0 disables       | 600 (10 s) |
 | `--help`      | Show usage and exit                                       | — |
 | `--version`   | Show the version and exit                                 | — |
@@ -80,11 +85,26 @@ Example:
 |----------------------|------------------------------|
 | `F11` / `Alt+Enter`  | Toggle fullscreen            |
 | `Space`              | Pause / resume               |
+| `Tab` (hold)         | Fast-forward (8x cycles)     |
+| `N`                  | Run one frame while paused   |
+| `F4`                 | Reset the machine            |
 | `M`                  | Mute / unmute                |
+| `-` / `=`            | Volume down / up (0–4)       |
 | `F5`                 | Save state                   |
 | `F9`                 | Load state                   |
+| `Alt+1..9`           | Save numbered state slot     |
+| `Ctrl+1..9`          | Load numbered state slot     |
+| `F12`                | Save a BMP screenshot        |
 | `Backspace` (hold)   | Rewind                       |
 | `Esc`                | Quit (or close the window)   |
+
+### Game controller
+
+The first connected SDL game controller is used automatically: d-pad or
+left stick for the keypad directions (2/4/6/8), `A` = 5, `B` = 0,
+`X` = 9, `Y` = 7, `Start` pauses, `Back` rewinds and the right shoulder
+fast-forwards. Plugging a controller in or out while the emulator runs is
+handled; without one, everything falls back to the keyboard.
 
 ### Save states and rewind
 
@@ -106,6 +126,10 @@ with `--rewind N` (maximum 3600 frames) or set it to 0 to disable rewind
 and save the allocation. Save states store the same machine fields, so
 they survive between runs; rewind snapshots are process-local and are
 never written to disk.
+
+`Alt+1`..`Alt+9` save to `<rom_path>.state.N` and `Ctrl+1`..`Ctrl+9` load
+those slots, so several positions can be kept per game. `F4` resets the
+machine (same ROM, mode and quirks) and clears the rewind history.
 
 ### Quirk flags
 
@@ -232,7 +256,8 @@ This always runs the bundled tests: `tests/test_errors.c` (error
 handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
 (the CHIP-48/SUPER-CHIP instructions), `tests/test_xochip.c` (the XO-CHIP
 instructions and plane behaviour), `tests/test_state.c` (save-state
-roundtrip and corrupt-file rejection, rewind ring buffer), and
+roundtrip and corrupt-file rejection, rewind ring buffer),
+`tests/test_input.c` (keyboard shortcut mapping) and
 `tests/test_catch.c` (plays CATCH end to end). If the Timendus suite is
 available it also runs every test ROM and checks the rendered
 framebuffers for the suite's ok/err markers. Without the suite those

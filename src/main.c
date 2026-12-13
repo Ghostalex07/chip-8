@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <SDL.h>
 
@@ -13,7 +14,7 @@
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.3.0"
+#define VERSION "1.4.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -29,6 +30,8 @@ typedef struct {
     int rewind_frames; /* snapshot history; 0 disables rewind */
     bool schip;
     bool xochip;
+    bool show_fps;
+    const char *screenshot_path; /* BMP written when the emulator exits */
     bool help;
     bool version;
     bool no_vblank;
@@ -46,6 +49,8 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --schip        enable the CHIP-48/SUPER-CHIP extensions\n");
     fprintf(out, "  --xo           enable XO-CHIP (color planes, 64 KB, pattern audio)\n");
     fprintf(out, "  --frames N     run N frames and exit (headless smoke test)\n");
+    fprintf(out, "  --fps          show the measured frame rate in the title\n");
+    fprintf(out, "  --screenshot P write a BMP of the final frame to P and exit\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
@@ -56,7 +61,9 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "    --no-shift-vy  8XY6/8XYE shift VX in place instead of copying VY\n");
     fprintf(out, "    --jump-vx      BNNN jumps to NNN+VX instead of NNN+V0\n");
     fprintf(out, "  Controls: F11 or Alt+Enter fullscreen, Space pause, M mute,\n");
-    fprintf(out, "            F5 save state, F9 load state, hold Backspace rewind, Esc quit\n");
+    fprintf(out, "            F5/F9 save/load, Alt+1..9 save slot, Ctrl+1..9 load slot,\n");
+    fprintf(out, "            F4 reset, Tab fast-forward, N frame step, F12 screenshot,\n");
+    fprintf(out, "            -/= volume, hold Backspace rewind, Esc quit\n");
 }
 
 static bool parse_positive_int(const char *flag, const char *text, int min, int max, int *out)
@@ -81,6 +88,8 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         .rewind_frames = DEFAULT_REWIND,
         .schip = false,
         .xochip = false,
+        .show_fps = false,
+        .screenshot_path = NULL,
         .help = false,
         .version = false,
         .no_vblank = false,
@@ -117,6 +126,15 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         } else if (!end_of_options && strcmp(argv[i], "--xo") == 0) {
             options->xochip = true;
             options->schip = true;
+        } else if (!end_of_options && strcmp(argv[i], "--fps") == 0) {
+            options->show_fps = true;
+        } else if (!end_of_options && strcmp(argv[i], "--screenshot") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --screenshot\n");
+                return false;
+            }
+            i++;
+            options->screenshot_path = argv[i];
         } else if (!end_of_options && strcmp(argv[i], "--cycles") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing value for --cycles\n");
@@ -206,6 +224,44 @@ static void set_status(char *status, size_t size, int *frames, const char *text)
     *frames = 2 * TARGET_FPS;
 }
 
+/* Initializes the machine and applies the selected extension profile and
+ * explicit quirk overrides. Used at startup and by F4 (reset). */
+static void configure_machine(Chip8 *chip8, const Options *options)
+{
+    chip8_init(chip8);
+    if (options->xochip) {
+        chip8_enable_xochip(chip8);
+    } else if (options->schip) {
+        chip8_enable_schip(chip8);
+    }
+    if (options->no_vblank) {
+        chip8->quirks.display_waits_for_vblank = false;
+    }
+    if (options->no_mem_inc) {
+        chip8->quirks.memory_increments_i = false;
+    }
+    if (options->no_logic_vf) {
+        chip8->quirks.logic_resets_vf = false;
+    }
+    if (options->no_shift_vy) {
+        chip8->quirks.shift_copies_vy = false;
+    }
+    if (options->jump_vx) {
+        chip8->quirks.jump_uses_v0 = false;
+    }
+}
+
+/* "screenshot-YYYYMMDD-HHMMSS.bmp" in the current directory. */
+static void screenshot_name(char *buffer, size_t size)
+{
+    const time_t now = time(NULL);
+    const struct tm *local = localtime(&now);
+    if (local == NULL || strftime(buffer, size, "screenshot-%Y%m%d-%H%M%S.bmp",
+                                 local) == 0) {
+        snprintf(buffer, size, "screenshot.bmp");
+    }
+}
+
 int main(int argc, char **argv)
 {
     /* The CHIP-8 core does not depend on SDL: it can be initialized and
@@ -228,34 +284,15 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
-    /* Install the SCHIP/XO-CHIP profile first, then apply the user's explicit
-     * quirk flags on top, so --schip --no-vblank and the reverse order agree. */
-    if (options.xochip) {
-        chip8_enable_xochip(&chip8);
-    } else if (options.schip) {
-        chip8_enable_schip(&chip8);
-    }
-    if (options.no_vblank) {
-        chip8.quirks.display_waits_for_vblank = false;
-    }
-    if (options.no_mem_inc) {
-        chip8.quirks.memory_increments_i = false;
-    }
-    if (options.no_logic_vf) {
-        chip8.quirks.logic_resets_vf = false;
-    }
-    if (options.no_shift_vy) {
-        chip8.quirks.shift_copies_vy = false;
-    }
-    if (options.jump_vx) {
-        chip8.quirks.jump_uses_v0 = false;
-    }
+    /* Install the SCHIP/XO-CHIP profile and the user's explicit quirk flags
+     * (order-independent: the profile first, the flags on top). */
+    configure_machine(&chip8, &options);
 
     if (!chip8_load_rom(&chip8, options.rom_path)) {
         return EXIT_FAILURE;
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "Could not initialize SDL: %s\n", SDL_GetError());
         return EXIT_FAILURE;
     }
@@ -292,6 +329,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "Could not allocate the save-state path; "
                         "save states disabled\n");
     }
+    const size_t slot_path_size = strlen(options.rom_path) + sizeof ".state.9";
+    char *slot_path = malloc(slot_path_size);
     Rewind rewind;
     if (!rewind_init(&rewind, options.rewind_frames)) {
         fprintf(stderr, "Could not allocate the rewind buffer; "
@@ -301,6 +340,7 @@ int main(int argc, char **argv)
 
     bool paused = false;
     bool muted = false;
+    int volume = 4;
     char status[32] = "";
     int status_frames = 0;
     char title[256] = "";
@@ -315,6 +355,9 @@ int main(int argc, char **argv)
     Uint64 previous_frame = 0;
     bool have_previous_frame = false;
     int frames = 0;
+    Uint64 fps_window_start = SDL_GetPerformanceCounter();
+    int fps_window_frames = 0;
+    double measured_fps = 0.0;
 
     while (!input.quit && !chip8.exit_requested) {
         /* Fixed 60 FPS pace: the timers and the emulated CPU speed depend
@@ -353,6 +396,70 @@ int main(int argc, char **argv)
             audio_set_muted(&audio, muted);
             input.toggle_mute = false;
         }
+        if (input.volume_up || input.volume_down) {
+            if (input.volume_up && volume < 4) {
+                volume++;
+            } else if (input.volume_down && volume > 0) {
+                volume--;
+            }
+            input.volume_up = false;
+            input.volume_down = false;
+            audio_set_volume(&audio, volume);
+            char message[16];
+            snprintf(message, sizeof message, "volume %d/4", volume);
+            set_status(status, sizeof status, &status_frames, message);
+        }
+        if (input.reset) {
+            input.reset = false;
+            configure_machine(&chip8, &options);
+            if (chip8_load_rom(&chip8, options.rom_path)) {
+                rewind_clear(&rewind);
+                set_status(status, sizeof status, &status_frames, "reset");
+            } else {
+                set_status(status, sizeof status, &status_frames, "reset failed");
+            }
+        }
+        if (input.screenshot) {
+            input.screenshot = false;
+            char name[64];
+            screenshot_name(name, sizeof name);
+            set_status(status, sizeof status, &status_frames,
+                       display_save_bmp(chip8.display, name) ? "screenshot saved"
+                                                            : "screenshot failed");
+        }
+        if (input.save_slot != 0) {
+            const int slot = input.save_slot;
+            input.save_slot = 0;
+            if (slot_path != NULL) {
+                snprintf(slot_path, slot_path_size, "%s.state.%d",
+                         options.rom_path, slot);
+            }
+            if (slot_path != NULL &&
+                chip8_save_state(&chip8, slot_path)) {
+                char message[24];
+                snprintf(message, sizeof message, "slot %d saved", slot);
+                set_status(status, sizeof status, &status_frames, message);
+            } else {
+                set_status(status, sizeof status, &status_frames, "save failed");
+            }
+        }
+        if (input.load_slot != 0) {
+            const int slot = input.load_slot;
+            input.load_slot = 0;
+            if (slot_path != NULL) {
+                snprintf(slot_path, slot_path_size, "%s.state.%d",
+                         options.rom_path, slot);
+            }
+            if (slot_path != NULL &&
+                chip8_load_state(&chip8, slot_path)) {
+                rewind_clear(&rewind);
+                char message[24];
+                snprintf(message, sizeof message, "slot %d loaded", slot);
+                set_status(status, sizeof status, &status_frames, message);
+            } else {
+                set_status(status, sizeof status, &status_frames, "load failed");
+            }
+        }
         if (input.save_state) {
             input.save_state = false;
             if (state_path != NULL && chip8_save_state(&chip8, state_path)) {
@@ -376,6 +483,8 @@ int main(int argc, char **argv)
         }
 
         const bool rewinding = input.rewind_held;
+        const bool stepping = paused && input.step_frame;
+        input.step_frame = false;
         if (rewinding) {
             /* At the oldest snapshot the machine stays frozen (the pop is a
              * no-op) instead of alternating between running and rewinding. */
@@ -383,8 +492,11 @@ int main(int argc, char **argv)
         }
         memcpy(chip8.keys, input.keys, sizeof(chip8.keys));
 
-        if (!paused && !rewinding) {
-            for (int i = 0; i < options.cycles; i++) {
+        if ((!paused && !rewinding) || stepping) {
+            const int cycles = input.fast_forward_held
+                                   ? options.cycles * 8
+                                   : options.cycles;
+            for (int i = 0; i < cycles; i++) {
                 chip8_cycle(&chip8);
             }
             chip8_tick_timers(&chip8);
@@ -401,17 +513,32 @@ int main(int argc, char **argv)
 
         format_title(title, sizeof title, rom_name, &chip8, paused, muted,
                      rewinding, status);
+        if (input.fast_forward_held) {
+            strncat(title, " | fast-forward", sizeof title - strlen(title) - 1);
+        }
+        if (options.show_fps) {
+            char rate[32];
+            snprintf(rate, sizeof rate, " | %.1f fps", measured_fps);
+            strncat(title, rate, sizeof title - strlen(title) - 1);
+        }
         if (strcmp(title, shown_title) != 0) {
             display_set_title(&display, title);
             snprintf(shown_title, sizeof shown_title, "%s", title);
         }
 
-        if (!paused && !rewinding) {
+        if ((!paused && !rewinding) || stepping) {
             chip8_frame_end(&chip8); /* releases a CPU waiting for v-blank */
             rewind_push(&rewind, &chip8);
         }
 
         frames++;
+        fps_window_frames++;
+        if (now - fps_window_start >= performance_frequency) {
+            measured_fps = (double)fps_window_frames * (double)performance_frequency /
+                           (double)(now - fps_window_start);
+            fps_window_frames = 0;
+            fps_window_start = now;
+        }
         if (options.frames > 0 && frames >= options.frames) {
             break;
         }
@@ -420,10 +547,16 @@ int main(int argc, char **argv)
         }
     }
 
+    bool exit_ok = true;
+    if (options.screenshot_path != NULL) {
+        exit_ok = display_save_bmp(chip8.display, options.screenshot_path);
+    }
+    input_close(&input);
     audio_close(&audio);
     display_destroy(&display);
     rewind_close(&rewind);
     free(state_path);
+    free(slot_path);
     SDL_Quit();
-    return EXIT_SUCCESS;
+    return exit_ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

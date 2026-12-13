@@ -34,6 +34,8 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
         const double rate =
             4000.0 * pow(2.0, ((double)audio->pitch - 64.0) / 48.0);
         const double step = rate / (double)SAMPLE_RATE;
+        const Sint16 amplitude =
+            (Sint16)(((int)TONE_VOLUME * audio->volume) / 4);
         for (int i = 0; i < sample_count; i++) {
             int bit = (int)audio->pattern_position;
             if (bit < 0 || bit >= 128) {
@@ -41,7 +43,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
                 audio->pattern_position = 0.0;
             }
             int on = (audio->pattern[bit >> 3] >> (7 - (bit & 7))) & 1;
-            out[i] = on ? (Sint16)TONE_VOLUME : (Sint16)-TONE_VOLUME;
+            out[i] = on ? amplitude : (Sint16)-amplitude;
             audio->pattern_position += step;
             if (audio->pattern_position >= 128.0) {
                 audio->pattern_position -= 128.0;
@@ -50,8 +52,9 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
         return;
     }
 
+    const Sint16 amplitude = (Sint16)(((int)TONE_VOLUME * audio->volume) / 4);
     for (int i = 0; i < sample_count; i++) {
-        out[i] = (audio->phase < 0.5) ? TONE_VOLUME : (Sint16)-TONE_VOLUME;
+        out[i] = (audio->phase < 0.5) ? amplitude : (Sint16)-amplitude;
         audio->phase += (double)TONE_FREQUENCY_HZ / (double)SAMPLE_RATE;
         if (audio->phase >= 1.0) {
             audio->phase -= 1.0;
@@ -63,6 +66,7 @@ bool audio_init(Audio *audio)
 {
     audio->initialized = false;
     audio->muted = false;
+    audio->volume = 4;
     audio->device = 0;
     audio->phase = 0.0;
     audio->use_pattern = false;
@@ -134,6 +138,22 @@ void audio_set_pitch(Audio *audio, uint8_t pitch)
     }
     SDL_LockAudioDevice(audio->device);
     audio->pitch = pitch;
+    SDL_UnlockAudioDevice(audio->device);
+}
+
+void audio_set_volume(Audio *audio, int volume)
+{
+    if (volume < 0) {
+        volume = 0;
+    } else if (volume > 4) {
+        volume = 4;
+    }
+    if (!audio->initialized) {
+        audio->volume = volume;
+        return;
+    }
+    SDL_LockAudioDevice(audio->device);
+    audio->volume = volume;
     SDL_UnlockAudioDevice(audio->device);
 }
 

@@ -12,6 +12,7 @@
 typedef struct {
     bool initialized;
     bool muted;
+    int volume; /* 0..4, default 4 */
     SDL_AudioDeviceID device;
     SDL_atomic_t beeping;
     double phase; /* position inside the 440 Hz square wave (0..1) */
@@ -40,6 +41,9 @@ void audio_set_pattern(Audio *audio, const uint8_t pattern[16]);
 
 /* Sets the pattern playback pitch (XO-CHIP FX3A). */
 void audio_set_pitch(Audio *audio, uint8_t pitch);
+
+/* Sets the output volume (0 = silent, 4 = full). */
+void audio_set_volume(Audio *audio, int volume);
 
 /* Mutes or unmutes output without changing the emulated sound timer. */
 void audio_set_muted(Audio *audio, bool muted);
