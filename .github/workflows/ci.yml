@@ -85,3 +85,12 @@ jobs:
             ./chip8 games/catch.ch8 --config chip8.ini --crt --frames 20 \
             --record-audio audio.wav --rewind 0
           python3 tests/check_wav.py audio.wav
+
+      - name: Replay determinism
+        run: |
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --frames 60 --rewind 0 \
+            --record replay.bin --screenshot recorded.bmp
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --replay replay.bin --screenshot played.bmp
+          cmp recorded.bmp played.bmp

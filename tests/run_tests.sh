@@ -55,6 +55,8 @@ $CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
 $CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
     src/input.c src/chip8.c $(sdl2-config --libs) || exit 1
 $CC $CFLAGS -o "$BUILD/config" tests/test_config.c src/config.c || exit 1
+$CC $CFLAGS -o "$BUILD/replay" tests/test_replay.c src/chip8.c src/replay.c \
+    || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
 # is the source of truth, games/catch.ch8 the build product.
@@ -148,6 +150,16 @@ else
     sed 's/^/  /' "$BUILD/config.log"
     sed 's/^/  /' "$BUILD/config.err"
     fail "config-file"
+fi
+
+# Deterministic input replays: header/frames roundtrip, corruption
+# rejection, ROM fingerprinting and bit-exact playback.
+if "$BUILD/replay" >"$BUILD/replay.log" 2>"$BUILD/replay.err"; then
+    pass "replay-recording"
+else
+    sed 's/^/  /' "$BUILD/replay.log"
+    sed 's/^/  /' "$BUILD/replay.err"
+    fail "replay-recording"
 fi
 
 # WAV capture through the real SDL binary (dummy audio device is fine: the

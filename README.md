@@ -29,6 +29,8 @@ core can be tested headless.
 - Persistent user configuration (`~/.config/chip8/config`), including
   per-key remapping of the hex keypad
 - Audio capture to WAV (`--record-audio`)
+- Deterministic input replays: record with `--record` and play back with
+  `--replay`, bit for bit
 - Developer tooling: instruction disassembler, `--trace` execution log and
   a headless `--bench` cycle benchmark
 - Game controller support (d-pad or left stick, face buttons and Start)
@@ -80,6 +82,8 @@ make clean
 | `--palette N` | Palette: `white`, `green`, `amber` or `blue`              | white |
 | `--crt`       | Draw a CRT scanline overlay                               | off |
 | `--record-audio P` | Write the audio output to a mono 16-bit WAV file     | off |
+| `--record P`  | Record a deterministic input replay to P                 | off |
+| `--replay P`  | Play back a replay (keys and mode come from the file)    | off |
 | `--config P`  | Read defaults from P (default `~/.config/chip8/config`)   | optional |
 | `--no-config` | Ignore the user config file                               | off |
 | `--no-autopause` | Keep running when the window loses focus              | autopause on |
@@ -163,6 +167,24 @@ left stick for the keypad directions (2/4/6/8), `A` = 5, `B` = 0,
 `X` = 9, `Y` = 7, `Start` pauses, `Back` rewinds and the right shoulder
 fast-forwards. Plugging a controller in or out while the emulator runs is
 handled; without one, everything falls back to the keyboard.
+
+### Deterministic replays
+
+`--record FILE` writes every emulated frame of the session to a replay:
+the keypad state, the instruction budget used that frame, the emulator
+mode, the quirk profile and the initial RNG seed, plus the ROM's size and
+FNV-1a hash. `--replay FILE` ignores live input and feeds those frames
+back, then exits after the last one. Because the machine is deterministic,
+playback reproduces the run bit for bit (display, memory and registers):
+`--record` plus `--screenshot` and the same `--replay` produce identical
+BMPs. A replay refuses to start on a different ROM, so it cannot silently
+play the wrong program.
+
+Recording stops (and reports why) if you rewind, reset or load a state,
+since those break the recorded timeline. Pauses are not recorded, and
+`--record` and `--replay` cannot be combined. A replay file carries the
+mode and quirks it was made with, so `--xo`/`--schip` and the quirk flags
+do not need to be repeated on playback.
 
 ### Save states and rewind
 
@@ -317,7 +339,8 @@ instructions and plane behaviour), `tests/test_disasm.c` (every opcode
 family plus the XO double-wide form), `tests/test_state.c` (save-state
 roundtrip and corrupt-file rejection, rewind ring buffer),
 `tests/test_input.c` (keyboard shortcut mapping), `tests/test_config.c`
-(the user config and key remapping) and
+(the user config and key remapping), `tests/test_replay.c` (recording,
+corruption rejection, ROM fingerprinting and bit-exact playback) and
 `tests/test_catch.c` (plays CATCH end to end), plus a WAV header check
 through the real SDL binary. If the Timendus suite is
 available it also runs every test ROM and checks the rendered

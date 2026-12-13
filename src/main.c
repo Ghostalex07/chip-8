@@ -13,10 +13,11 @@
 #include "disasm.h"
 #include "display.h"
 #include "input.h"
+#include "replay.h"
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.6.0"
+#define VERSION "1.7.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -41,6 +42,8 @@ typedef struct {
     int volume;                  /* 0..4 audio output volume */
     bool crt;                    /* scanline overlay */
     const char *record_audio_path; /* WAV written when the emulator exits */
+    const char *record_path;       /* deterministic input replay to write */
+    const char *replay_path;       /* replay to play back instead of input */
     bool help;
     bool version;
     bool no_vblank;
@@ -69,6 +72,8 @@ static void default_options(Options *options)
         .volume = 4,
         .crt = false,
         .record_audio_path = NULL,
+        .record_path = NULL,
+        .replay_path = NULL,
         .help = false,
         .version = false,
         .no_vblank = false,
@@ -97,6 +102,8 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --no-config    ignore the user config file\n");
     fprintf(out, "  --crt          draw a CRT scanline overlay\n");
     fprintf(out, "  --record-audio P write the audio output to a WAV file\n");
+    fprintf(out, "  --record P     record a deterministic input replay to P\n");
+    fprintf(out, "  --replay P     play back a replay file (input is ignored)\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
@@ -189,6 +196,20 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             }
             i++;
             options->record_audio_path = argv[i];
+        } else if (!end_of_options && strcmp(argv[i], "--record") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --record\n");
+                return false;
+            }
+            i++;
+            options->record_path = argv[i];
+        } else if (!end_of_options && strcmp(argv[i], "--replay") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --replay\n");
+                return false;
+            }
+            i++;
+            options->replay_path = argv[i];
         } else if (!end_of_options && strcmp(argv[i], "--bench") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing value for --bench\n");
@@ -393,6 +414,16 @@ static void set_status(char *status, size_t size, int *frames, const char *text)
 
 /* Initializes the machine and applies the selected extension profile and
  * explicit quirk overrides. Used at startup and by F4 (reset). */
+static void stop_recording(Replay *recording, bool *active, const char *reason)
+{
+    if (!*active) {
+        return;
+    }
+    fprintf(stderr, "Stopped recording: %s\n", reason);
+    replay_free(recording);
+    *active = false;
+}
+
 static void configure_machine(Chip8 *chip8, const Options *options)
 {
     chip8_init(chip8);
@@ -456,12 +487,55 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
+    if (options.record_path != NULL && options.replay_path != NULL) {
+        fprintf(stderr, "--record and --replay cannot be used together\n");
+        return EXIT_FAILURE;
+    }
+
+    /* A replay carries the mode and quirks it was recorded with; loading it
+     * before configure_machine() makes the machine match the recording. */
+    Replay replay;
+    memset(&replay, 0, sizeof replay);
+    const bool replay_mode = options.replay_path != NULL;
+    if (replay_mode) {
+        if (!replay_load(&replay, options.replay_path)) {
+            return EXIT_FAILURE;
+        }
+        options.schip = replay.schip;
+        options.xochip = replay.xochip;
+        options.no_vblank = !replay.display_waits_for_vblank;
+        options.no_mem_inc = !replay.memory_increments_i;
+        options.no_logic_vf = !replay.logic_resets_vf;
+        options.no_shift_vy = !replay.shift_copies_vy;
+        options.jump_vx = !replay.jump_uses_v0;
+        options.frames = 0;
+    }
+
     /* Install the SCHIP/XO-CHIP profile and the user's explicit quirk flags
      * (order-independent: the profile first, the flags on top). */
     configure_machine(&chip8, &options);
 
     if (!chip8_load_rom(&chip8, options.rom_path)) {
         return EXIT_FAILURE;
+    }
+
+    if (replay_mode) {
+        if (!replay_matches_rom(&replay, options.rom_path)) {
+            replay_free(&replay);
+            return EXIT_FAILURE;
+        }
+        chip8.rng_state = replay.rng_state;
+    }
+
+    Replay recording;
+    memset(&recording, 0, sizeof recording);
+    bool recording_active = false;
+    if (!replay_mode && options.record_path != NULL) {
+        if (!replay_start(&recording, &chip8, options.rom_path)) {
+            replay_free(&replay);
+            return EXIT_FAILURE;
+        }
+        recording_active = true;
     }
 
     if (options.palette_name != NULL &&
@@ -617,8 +691,8 @@ int main(int argc, char **argv)
         if (input.quit) {
             break;
         }
-        if (options.autopause && autopause_supported && input.focus_lost &&
-            !paused) {
+        if (options.autopause && !replay_mode && autopause_supported &&
+            input.focus_lost && !paused) {
             paused = true;
             set_status(status, sizeof status, &status_frames, "autopause");
         }
@@ -667,6 +741,7 @@ int main(int argc, char **argv)
         }
         if (input.reset) {
             input.reset = false;
+            stop_recording(&recording, &recording_active, "reset");
             configure_machine(&chip8, &options);
             if (chip8_load_rom(&chip8, options.rom_path)) {
                 rewind_clear(&rewind);
@@ -702,6 +777,7 @@ int main(int argc, char **argv)
         if (input.load_slot != 0) {
             const int slot = input.load_slot;
             input.load_slot = 0;
+            stop_recording(&recording, &recording_active, "state loaded");
             if (slot_path != NULL) {
                 snprintf(slot_path, slot_path_size, "%s.state.%d",
                          options.rom_path, slot);
@@ -726,6 +802,7 @@ int main(int argc, char **argv)
         }
         if (input.load_state) {
             input.load_state = false;
+            stop_recording(&recording, &recording_active, "state loaded");
             if (state_path != NULL && chip8_load_state(&chip8, state_path)) {
                 /* The old timeline no longer leads here. */
                 rewind_clear(&rewind);
@@ -738,7 +815,10 @@ int main(int argc, char **argv)
             status[0] = '\0';
         }
 
-        const bool rewinding = input.rewind_held;
+        if (!replay_mode && input.rewind_held && recording_active) {
+            stop_recording(&recording, &recording_active, "rewind");
+        }
+        const bool rewinding = !replay_mode && input.rewind_held;
         const bool stepping = paused && input.step_frame;
         input.step_frame = false;
         if (rewinding) {
@@ -746,12 +826,31 @@ int main(int argc, char **argv)
              * no-op) instead of alternating between running and rewinding. */
             rewind_pop(&rewind, &chip8);
         }
-        memcpy(chip8.keys, input.keys, sizeof(chip8.keys));
+
+        /* Playback owns the keypad and the per-frame cycle budget; recording
+         * stores both, so playback reproduces the same emulated timeline. */
+        int frame_cycles = input.fast_forward_held
+                               ? options.cycles * 8
+                               : options.cycles;
+        if (replay_mode) {
+            if (replay.cursor >= replay.count) {
+                break;
+            }
+            const ReplayFrame *frame = &replay.frames[replay.cursor++];
+            for (int k = 0; k < CHIP8_KEY_COUNT; k++) {
+                chip8.keys[k] = ((frame->keys >> k) & 1u) != 0;
+            }
+            unsigned recorded_cycles = frame->cycles;
+            if (recorded_cycles < 1 || recorded_cycles > 1000000u) {
+                recorded_cycles = (unsigned)options.cycles;
+            }
+            frame_cycles = (int)recorded_cycles;
+        } else {
+            memcpy(chip8.keys, input.keys, sizeof(chip8.keys));
+        }
 
         if ((!paused && !rewinding) || stepping) {
-            const int cycles = input.fast_forward_held
-                                   ? options.cycles * 8
-                                   : options.cycles;
+            const int cycles = frame_cycles;
             for (int i = 0; i < cycles; i++) {
                 if (trace != NULL) {
                     char line[128];
@@ -761,6 +860,11 @@ int main(int argc, char **argv)
                 chip8_cycle(&chip8);
             }
             chip8_tick_timers(&chip8);
+            if (recording_active &&
+                !replay_record_frame(&recording, &chip8, (unsigned)cycles)) {
+                stop_recording(&recording, &recording_active,
+                               "out of memory");
+            }
         }
 
         audio_set_pattern_mode(&audio, chip8.xochip);
@@ -792,6 +896,10 @@ int main(int argc, char **argv)
             rewind_push(&rewind, &chip8);
         }
 
+        if (replay_mode && replay.cursor >= replay.count) {
+            break; /* the recording ended: stop on its last rendered frame */
+        }
+
         frames++;
         fps_window_frames++;
         if (now - fps_window_start >= performance_frequency) {
@@ -821,6 +929,13 @@ int main(int argc, char **argv)
         !audio_save_recording(&audio, options.record_audio_path)) {
         exit_ok = false;
     }
+    if (recording_active) {
+        if (!replay_save(&recording, options.record_path)) {
+            exit_ok = false;
+        }
+        replay_free(&recording);
+    }
+    replay_free(&replay);
     input_close(&input);
     audio_close(&audio);
     display_destroy(&display);

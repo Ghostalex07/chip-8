@@ -77,6 +77,13 @@ stay SDL-free so it can run headless in test harnesses.
   Key remapping goes through `input_set_binding` with SDL scancode names.
 - `--record-audio` captures the audio callback output in RAM and writes a
   44.1 kHz mono 16-bit WAV on exit; the buffer is capped at 10 minutes.
+- `src/replay.c` stores mode/quirks, the initial RNG seed, the ROM
+  fingerprint and one key mask plus cycle count per emulated frame. Files
+  are versioned and validated (magic, flags, exact size, frame count);
+  saving is atomic. Playback ignores live input and overrides mode/quirks
+  from the file; `--record` and `--replay` are mutually exclusive, and
+  recording stops on rewind/reset/state-load. Keep it deterministic: never
+  record host-only frames (pauses are not frames).
 - Verification: `make test` runs the bundled harnesses always
   (`tests/test_errors.c` locks the error conventions, 12-bit PC wrap,
   dedup and ROM-load failures; `tests/test_extensions.c` covers the
@@ -84,7 +91,8 @@ stay SDL-free so it can run headless in test harnesses.
   and audio pattern state; `tests/test_disasm.c` covers the disassembler;
   `tests/test_state.c` covers save/load and
   rewind; `tests/test_input.c` covers the keyboard shortcuts;
-  `tests/test_config.c` covers the config file) plus
+  `tests/test_config.c` covers the config file; `tests/test_replay.c`
+  covers recording and bit-exact playback) plus
   `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by
   `games/assemble.py` on every run).
