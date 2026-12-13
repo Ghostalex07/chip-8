@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Headless verification of the CHIP-8 core against the Timendus
 # chip-8-test-suite (https://github.com/Timendus/chip8-test-suite) plus the
-# bundled tests (error handling, SCHIP extensions, the catch game).
+# bundled tests (error handling, SCHIP extensions, save states/rewind and
+# the catch game).
 #
 # The suite's ROMs are GPL and are not bundled in this repository. Either
 # point SUITE_BIN at the suite's bin/ directory or copy the .ch8 files
@@ -47,6 +48,8 @@ $CC $CFLAGS -o "$BUILD/fx0a" tests/test_fx0a.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/errors" tests/test_errors.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/catch" tests/test_catch.c src/chip8.c || exit 1
 $CC $CFLAGS -o "$BUILD/extensions" tests/test_extensions.c src/chip8.c || exit 1
+$CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
+    src/rewind.c || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
 # is the source of truth, games/catch.ch8 the build product.
@@ -84,6 +87,16 @@ if "$BUILD/extensions" >"$BUILD/extensions.log"; then
 else
     sed 's/^/  /' "$BUILD/extensions.log"
     fail "schip-extensions"
+fi
+
+# Save states: field-exact roundtrip and rejection of corrupt files.
+# Rewind: ring-buffer ordering, capacity and clear.
+if "$BUILD/state" >"$BUILD/state.log" 2>"$BUILD/state.err"; then
+    pass "save-states-rewind"
+else
+    sed 's/^/  /' "$BUILD/state.log"
+    sed 's/^/  /' "$BUILD/state.err"
+    fail "save-states-rewind"
 fi
 
 # The bundled game (games/catch.ch8) played headless: catching scores,

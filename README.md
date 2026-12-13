@@ -20,6 +20,8 @@ core can be tested headless.
 - Hex keypad mapped positionally over a QWERTY keyboard
 - Fullscreen, pause and mute controls; resizable window with integer
   scaling
+- Save states (`F5`/`F9`) and up to 60 seconds of rewind history
+  (hold `Backspace`)
 - Headless test harness that verifies the core against the
   [Timendus chip-8-test-suite](https://github.com/Timendus/chip8-test-suite)
 - An original bundled mini-game, `games/catch.ch8`, assembled from
@@ -58,6 +60,7 @@ make clean
 | `--scale N`   | Window pixels per lores CHIP-8 pixel (minimum 2)          | 10 (640×320 window) |
 | `--schip`     | Enable the CHIP-48 / SUPER-CHIP extensions                | off |
 | `--frames N`  | Render N frames and exit (headless smoke test)            | run forever |
+| `--rewind N`  | Frames of rewind history kept in memory, 0 disables       | 600 (10 s) |
 | `--help`      | Show usage and exit                                       | — |
 | `--version`   | Show the version and exit                                 | — |
 
@@ -74,7 +77,30 @@ Example:
 | `F11` / `Alt+Enter`  | Toggle fullscreen            |
 | `Space`              | Pause / resume               |
 | `M`                  | Mute / unmute                |
+| `F5`                 | Save state                   |
+| `F9`                 | Load state                   |
+| `Backspace` (hold)   | Rewind                       |
 | `Esc`                | Quit (or close the window)   |
+
+### Save states and rewind
+
+`F5` writes `<rom_path>.state` (for example `roms/TETRIS.ch8.state`)
+and `F9` loads it. The file has a versioned, explicitly laid-out format
+and every field is validated before the machine is touched: a corrupt,
+truncated or older file is rejected with an error and the running program
+keeps going. Saving goes through a temporary file and a rename, so a
+failed save never destroys the previous good state. Loading resets the
+error log and the rewind history, since the old timeline no longer leads
+to the loaded state.
+
+Holding `Backspace` steps back one frame at a time through an in-memory
+ring buffer of whole-machine snapshots (one per rendered frame, 60 per
+second by default). Each snapshot is a full `Chip8` (about 12 KB), so the
+default 600 frames take roughly 7 MiB; `--rewind 3600` allocates about
+43 MiB up front. Raise or lower the depth with `--rewind N` (maximum 3600
+frames) or set it to 0 to disable rewind and save the allocation. Save
+states store the same machine fields, so they survive between runs; rewind
+snapshots are process-local and are never written to disk.
 
 ### Quirk flags
 
@@ -170,10 +196,12 @@ make test
 
 This always runs the bundled tests: `tests/test_errors.c` (error
 handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
-(the CHIP-48/SUPER-CHIP instructions), and `tests/test_catch.c` (plays
-CATCH end to end). If the Timendus suite is available it also runs every
-test ROM and checks the rendered framebuffers for the suite's ok/err
-markers. Without the suite those checks are reported as `SKIP`.
+(the CHIP-48/SUPER-CHIP instructions), `tests/test_state.c` (save-state
+roundtrip and corrupt-file rejection, rewind ring buffer), and
+`tests/test_catch.c` (plays CATCH end to end). If the Timendus suite is
+available it also runs every test ROM and checks the rendered
+framebuffers for the suite's ok/err markers. Without the suite those
+checks are reported as `SKIP`.
 
 To run the external suite:
 
@@ -192,6 +220,7 @@ UndefinedBehaviorSanitizer.
 ## Project layout
 
 - `src/chip8.{c,h}` — SDL-free machine core (memory, opcodes, timers)
+- `src/state.{c,h}`, `src/rewind.{c,h}` — save files and the rewind ring
 - `src/main.c` — CLI parsing, main loop, frame pacer
 - `src/display.c`, `src/input.c`, `src/audio.c` — SDL2 front end
 - `tests/` — headless harnesses, framebuffer checkers and runner

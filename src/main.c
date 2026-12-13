@@ -10,10 +10,14 @@
 #include "chip8.h"
 #include "display.h"
 #include "input.h"
+#include "rewind.h"
+#include "state.h"
 
-#define VERSION "1.1.0"
-#define DEFAULT_CYCLES 10 /* instructions per frame → ~600 Hz */
-#define DEFAULT_SCALE 10  /* 640×320 window */
+#define VERSION "1.2.0"
+#define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
+#define DEFAULT_SCALE 10      /* 640×320 window */
+#define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
+#define MAX_REWIND 3600       /* 60 s; the buffer is capacity × Chip8 */
 #define TARGET_FPS 60
 #define TARGET_FRAME_MS (1000.0 / TARGET_FPS)
 
@@ -22,6 +26,7 @@ typedef struct {
     int cycles;
     int scale;
     int frames; /* 0 = run until the user quits */
+    int rewind_frames; /* snapshot history; 0 disables rewind */
     bool schip;
     bool help;
     bool version;
@@ -39,6 +44,7 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --scale N      window pixels per lores CHIP-8 pixel, min 2 (default %d)\n", DEFAULT_SCALE);
     fprintf(out, "  --schip        enable the CHIP-48/SUPER-CHIP extensions\n");
     fprintf(out, "  --frames N     run N frames and exit (headless smoke test)\n");
+    fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
     fprintf(out, "  Quirk flags (CHIP-8 default = original COSMAC VIP):\n");
@@ -47,7 +53,8 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "    --no-logic-vf  OR/AND/XOR don't reset VF\n");
     fprintf(out, "    --no-shift-vy  8XY6/8XYE shift VX in place instead of copying VY\n");
     fprintf(out, "    --jump-vx      BNNN jumps to NNN+VX instead of NNN+V0\n");
-    fprintf(out, "  Controls: F11 or Alt+Enter fullscreen, Space pause, M mute, Esc quit\n");
+    fprintf(out, "  Controls: F11 or Alt+Enter fullscreen, Space pause, M mute,\n");
+    fprintf(out, "            F5 save state, F9 load state, hold Backspace rewind, Esc quit\n");
 }
 
 static bool parse_positive_int(const char *flag, const char *text, int min, int max, int *out)
@@ -69,6 +76,7 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         .cycles = DEFAULT_CYCLES,
         .scale = DEFAULT_SCALE,
         .frames = 0,
+        .rewind_frames = DEFAULT_REWIND,
         .schip = false,
         .help = false,
         .version = false,
@@ -79,8 +87,12 @@ static bool parse_arguments(int argc, char **argv, Options *options)
         .jump_vx = false,
     };
 
-    /* --help/--version win over everything else, even a later bad flag. */
+    /* --help/--version win over everything else, even a later bad flag,
+     * but a "--" still ends the options (the parser below agrees). */
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) {
+            break;
+        }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             options->help = true;
             return true;
@@ -129,6 +141,16 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             if (!parse_positive_int("--frames", argv[i], 1, INT_MAX, &options->frames)) {
                 return false;
             }
+        } else if (!end_of_options && strcmp(argv[i], "--rewind") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing value for --rewind\n");
+                return false;
+            }
+            i++;
+            if (!parse_positive_int("--rewind", argv[i], 0, MAX_REWIND,
+                                    &options->rewind_frames)) {
+                return false;
+            }
         } else if (!end_of_options && strcmp(argv[i], "--no-vblank") == 0) {
             options->no_vblank = true;
         } else if (!end_of_options && strcmp(argv[i], "--no-mem-inc") == 0) {
@@ -159,13 +181,23 @@ static bool parse_arguments(int argc, char **argv, Options *options)
 
 /* Builds the window title, e.g. "chip8 | catch.ch8 | 64x32 | paused". */
 static void format_title(char *buffer, size_t size, const char *rom_name,
-                         const Chip8 *chip8, bool paused, bool muted)
+                         const Chip8 *chip8, bool paused, bool muted,
+                         bool rewinding, const char *status)
 {
-    snprintf(buffer, size, "chip8 | %s | %s%s%s",
+    snprintf(buffer, size, "chip8 | %s | %s%s%s%s%s%s",
              rom_name,
              chip8->hires ? "128x64" : "64x32",
              paused ? " | paused" : "",
-             muted ? " | muted" : "");
+             muted ? " | muted" : "",
+             rewinding ? " | rewinding" : "",
+             status[0] != '\0' ? " | " : "", status);
+}
+
+/* Shows a short message in the title for about two seconds. */
+static void set_status(char *status, size_t size, int *frames, const char *text)
+{
+    snprintf(status, size, "%s", text);
+    *frames = 2 * TARGET_FPS;
 }
 
 int main(int argc, char **argv)
@@ -241,11 +273,31 @@ int main(int argc, char **argv)
     }
     rom_name = (rom_name != NULL) ? rom_name + 1 : options.rom_path;
 
+    /* Save states and rewind are host features: the core only knows how to
+     * serialize itself and how to copy a snapshot. */
+    const size_t state_path_size = strlen(options.rom_path) + sizeof ".state";
+    char *state_path = malloc(state_path_size);
+    if (state_path != NULL) {
+        snprintf(state_path, state_path_size, "%s.state", options.rom_path);
+    } else {
+        fprintf(stderr, "Could not allocate the save-state path; "
+                        "save states disabled\n");
+    }
+    Rewind rewind;
+    if (!rewind_init(&rewind, options.rewind_frames)) {
+        fprintf(stderr, "Could not allocate the rewind buffer; "
+                        "rewind disabled\n");
+        rewind_init(&rewind, 0);
+    }
+
     bool paused = false;
     bool muted = false;
+    char status[32] = "";
+    int status_frames = 0;
     char title[256] = "";
     char shown_title[256] = "";
-    format_title(title, sizeof title, rom_name, &chip8, paused, muted);
+    format_title(title, sizeof title, rom_name, &chip8, paused, muted,
+                 false, status);
     display_set_title(&display, title);
     snprintf(shown_title, sizeof shown_title, "%s", title);
 
@@ -292,26 +344,57 @@ int main(int argc, char **argv)
             audio_set_muted(&audio, muted);
             input.toggle_mute = false;
         }
+        if (input.save_state) {
+            input.save_state = false;
+            if (state_path != NULL && chip8_save_state(&chip8, state_path)) {
+                set_status(status, sizeof status, &status_frames, "state saved");
+            } else {
+                set_status(status, sizeof status, &status_frames, "save failed");
+            }
+        }
+        if (input.load_state) {
+            input.load_state = false;
+            if (state_path != NULL && chip8_load_state(&chip8, state_path)) {
+                /* The old timeline no longer leads here. */
+                rewind_clear(&rewind);
+                set_status(status, sizeof status, &status_frames, "state loaded");
+            } else {
+                set_status(status, sizeof status, &status_frames, "load failed");
+            }
+        }
+        if (status_frames > 0 && --status_frames == 0) {
+            status[0] = '\0';
+        }
+
+        const bool rewinding = input.rewind_held;
+        if (rewinding) {
+            /* At the oldest snapshot the machine stays frozen (the pop is a
+             * no-op) instead of alternating between running and rewinding. */
+            rewind_pop(&rewind, &chip8);
+        }
         memcpy(chip8.keys, input.keys, sizeof(chip8.keys));
 
-        if (!paused) {
+        if (!paused && !rewinding) {
             for (int i = 0; i < options.cycles; i++) {
                 chip8_cycle(&chip8);
             }
             chip8_tick_timers(&chip8);
         }
 
-        audio_set_beeping(&audio, !paused && chip8.sound_timer > 0);
+        audio_set_beeping(&audio,
+                          !paused && !rewinding && chip8.sound_timer > 0);
         display_render(&display, chip8.display);
 
-        format_title(title, sizeof title, rom_name, &chip8, paused, muted);
+        format_title(title, sizeof title, rom_name, &chip8, paused, muted,
+                     rewinding, status);
         if (strcmp(title, shown_title) != 0) {
             display_set_title(&display, title);
             snprintf(shown_title, sizeof shown_title, "%s", title);
         }
 
-        if (!paused) {
+        if (!paused && !rewinding) {
             chip8_frame_end(&chip8); /* releases a CPU waiting for v-blank */
+            rewind_push(&rewind, &chip8);
         }
 
         frames++;
@@ -325,6 +408,8 @@ int main(int argc, char **argv)
 
     audio_close(&audio);
     display_destroy(&display);
+    rewind_close(&rewind);
+    free(state_path);
     SDL_Quit();
     return EXIT_SUCCESS;
 }

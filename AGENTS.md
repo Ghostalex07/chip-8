@@ -39,10 +39,22 @@ stay SDL-free so it can run headless in test harnesses.
   `00FC`, `00FD`, `00FE`, `00FF`, `FX30`, `FX75` and `FX85` are then
   no-ops or unknown-opcode reports. Mode switches never clear the
   screen; lores scrolling is 4 logical pixels (modern/Octo behavior).
+- Save states (`src/state.c`) use a versioned, explicit little-endian
+  layout, never a raw struct dump; loading validates magic, version and
+  every field (including 0/1 screen and key bytes) before touching
+  `Chip8`, so a corrupt file is a no-op. Saving writes `<path>.tmp` and
+  renames it, so a failed save never destroys the previous state. Bump
+  the version if the layout changes.
+- Rewind (`src/rewind.c`) is a process-local ring buffer of `Chip8`
+  copies; the host pushes one snapshot per rendered frame after
+  `chip8_frame_end` and only when neither paused nor rewinding. Holding
+  Backspace at the oldest snapshot freezes the machine. Loading a state
+  clears the history. `--rewind 0` disables it.
 - Verification: `make test` runs the bundled harnesses always
   (`tests/test_errors.c` locks the error conventions, 12-bit PC wrap,
   dedup and ROM-load failures; `tests/test_extensions.c` covers the
-  SCHIP opcodes) plus `tests/test_catch.c`, which plays the bundled game
+  SCHIP opcodes; `tests/test_state.c` covers save/load and rewind) plus
+  `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by
   `games/assemble.py` on every run).
 - `SUITE_BIN=<suite>/bin make test` also runs the Timendus

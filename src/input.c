@@ -39,6 +39,9 @@ void input_init(Input *input)
     input->toggle_fullscreen = false;
     input->toggle_pause = false;
     input->toggle_mute = false;
+    input->save_state = false;
+    input->load_state = false;
+    input->rewind_held = false;
 }
 
 /* Returns the CHIP-8 key index, or -1. */
@@ -69,6 +72,7 @@ void input_poll(Input *input)
                 for (int k = 0; k < CHIP8_KEY_COUNT; k++) {
                     input->keys[k] = false;
                 }
+                input->rewind_held = false;
             }
             break;
 
@@ -89,6 +93,15 @@ void input_poll(Input *input)
             case SDL_SCANCODE_M:
                 input->toggle_mute = true;
                 break;
+            case SDL_SCANCODE_F5:
+                input->save_state = true;
+                break;
+            case SDL_SCANCODE_F9:
+                input->load_state = true;
+                break;
+            case SDL_SCANCODE_BACKSPACE:
+                input->rewind_held = true;
+                break;
             case SDL_SCANCODE_RETURN:
             case SDL_SCANCODE_KP_ENTER:
                 if ((event.key.keysym.mod & KMOD_ALT) != 0) {
@@ -107,6 +120,10 @@ void input_poll(Input *input)
             break;
 
         case SDL_KEYUP:
+            if (event.key.keysym.scancode == SDL_SCANCODE_BACKSPACE) {
+                input->rewind_held = false;
+                break;
+            }
             {
                 int key = scancode_to_chip8(event.key.keysym.scancode);
                 if (key >= 0) {

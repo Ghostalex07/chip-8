@@ -7,7 +7,8 @@
 
 /*
  * Keyboard: translates the QWERTY keyboard to the CHIP-8 hex keypad and
- * detects the emulator shortcuts (ESC, F11/Alt+Enter, Space, M).
+ * detects the emulator shortcuts (ESC, F11/Alt+Enter, Space, M, F5, F9,
+ * Backspace).
  */
 typedef struct {
     bool keys[CHIP8_KEY_COUNT]; /* true = pressed */
@@ -15,6 +16,9 @@ typedef struct {
     bool toggle_fullscreen;     /* F11 or Alt+Enter was pressed */
     bool toggle_pause;          /* Space was pressed */
     bool toggle_mute;           /* M was pressed */
+    bool save_state;            /* F5 was pressed */
+    bool load_state;            /* F9 was pressed */
+    bool rewind_held;           /* Backspace is being held down */
 } Input;
 
 /* Sets everything to zero. */

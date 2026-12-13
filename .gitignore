@@ -6,3 +6,4 @@ roms/*
 !roms/README.md
 __pycache__/
 *.pyc
+*.state
