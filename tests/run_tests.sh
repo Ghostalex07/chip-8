@@ -54,6 +54,7 @@ $CC $CFLAGS -o "$BUILD/state" tests/test_state.c src/chip8.c src/state.c \
     src/rewind.c || exit 1
 $CC $CFLAGS $(sdl2-config --cflags) -o "$BUILD/input" tests/test_input.c \
     src/input.c src/chip8.c $(sdl2-config --libs) || exit 1
+$CC $CFLAGS -o "$BUILD/config" tests/test_config.c src/config.c || exit 1
 
 # The bundled game is assembled from source on every run: games/catch.asm
 # is the source of truth, games/catch.ch8 the build product.
@@ -138,6 +139,28 @@ else
     sed 's/^/  /' "$BUILD/input.log"
     sed 's/^/  /' "$BUILD/input.err"
     fail "input-shortcuts"
+fi
+
+# Configuration file parsing (all keys, invalid values, missing files).
+if "$BUILD/config" >"$BUILD/config.log" 2>"$BUILD/config.err"; then
+    pass "config-file"
+else
+    sed 's/^/  /' "$BUILD/config.log"
+    sed 's/^/  /' "$BUILD/config.err"
+    fail "config-file"
+fi
+
+# WAV capture through the real SDL binary (dummy audio device is fine: the
+# header must always be valid and the data chunk consistent).
+if SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+       ./chip8 games/catch.ch8 --frames 20 --rewind 0 \
+       --record-audio "$BUILD/audio.wav" >"$BUILD/wav.log" 2>"$BUILD/wav.err" &&
+   python3 tests/check_wav.py "$BUILD/audio.wav" >>"$BUILD/wav.log" 2>&1; then
+    pass "wav-recording"
+else
+    sed 's/^/  /' "$BUILD/wav.log"
+    sed 's/^/  /' "$BUILD/wav.err"
+    fail "wav-recording"
 fi
 
 echo "== chip-8-test-suite =="

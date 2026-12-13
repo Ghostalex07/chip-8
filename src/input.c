@@ -1,5 +1,7 @@
 #include "input.h"
 
+#include <string.h>
+
 #include <SDL.h>
 
 /*
@@ -11,7 +13,7 @@
  *             7 8 9 E                A S D F
  *             A 0 B F                Z X C V
  */
-static const SDL_Scancode keymap[CHIP8_KEY_COUNT] = {
+static const SDL_Scancode default_keymap[CHIP8_KEY_COUNT] = {
     [0x0] = SDL_SCANCODE_X,
     [0x1] = SDL_SCANCODE_1,
     [0x2] = SDL_SCANCODE_2,
@@ -29,6 +31,8 @@ static const SDL_Scancode keymap[CHIP8_KEY_COUNT] = {
     [0xE] = SDL_SCANCODE_F,
     [0xF] = SDL_SCANCODE_V,
 };
+
+static SDL_Scancode keymap[CHIP8_KEY_COUNT];
 
 static void clear_keys(Input *input)
 {
@@ -55,7 +59,22 @@ static void open_controller(Input *input)
 void input_init(Input *input)
 {
     SDL_memset(input, 0, sizeof(*input));
+    memcpy(keymap, default_keymap, sizeof keymap);
     open_controller(input);
+}
+
+bool input_set_binding(Input *input, int hex_key, const char *scancode_name)
+{
+    (void)input;
+    if (hex_key < 0 || hex_key >= CHIP8_KEY_COUNT || scancode_name == NULL) {
+        return false;
+    }
+    SDL_Scancode scancode = SDL_GetScancodeFromName(scancode_name);
+    if (scancode == SDL_SCANCODE_UNKNOWN) {
+        return false;
+    }
+    keymap[hex_key] = scancode;
+    return true;
 }
 
 /* Returns the CHIP-8 key index, or -1. */
@@ -110,6 +129,9 @@ static void handle_key_down(Input *input, const SDL_KeyboardEvent *key)
         break;
     case SDL_SCANCODE_F3:
         input->cycle_palette = true;
+        break;
+    case SDL_SCANCODE_F2:
+        input->toggle_crt = true;
         break;
     case SDL_SCANCODE_SPACE:
         input->toggle_pause = true;

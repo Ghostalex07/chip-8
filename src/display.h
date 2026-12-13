@@ -16,6 +16,7 @@ typedef struct {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     uint32_t palette[4]; /* ARGB colours: background, plane 1, plane 2, both */
+    bool crt;            /* draw scanlines over the scaled image */
 } Display;
 
 /* Creates the window (64*scale x 32*scale, resizable). Returns false on
@@ -36,6 +37,9 @@ int display_palette_count(void);
 const char *display_palette_name(int index);
 int display_palette_find(const char *name); /* -1 when unknown */
 void display_set_palette(Display *display, int index);
+
+/* Enables or disables the CRT scanline overlay. */
+void display_set_crt(Display *display, bool enabled);
 
 /* Writes the current framebuffer as a 128x64 BMP using the display palette.
  * Returns false and reports an error on failure. */

@@ -22,6 +22,11 @@ typedef struct {
     uint8_t pitch;
     uint8_t pattern[16];
     double pattern_position; /* bit position inside the 128-sample loop */
+    /* Optional WAV capture of everything the callback produces. */
+    bool recording;
+    Sint16 *record_buffer;
+    size_t record_samples;
+    size_t record_capacity;
 } Audio;
 
 /* Opens the audio device. A missing device is not fatal: it only prints a
@@ -44,6 +49,17 @@ void audio_set_pitch(Audio *audio, uint8_t pitch);
 
 /* Sets the output volume (0 = silent, 4 = full). */
 void audio_set_volume(Audio *audio, int volume);
+
+/* Starts capturing the callback output into memory (max 10 minutes).
+ * Returns false when the buffer cannot be allocated. */
+bool audio_start_recording(Audio *audio);
+
+/* Writes the captured samples as a 16-bit mono 44.1 kHz WAV. Returns false
+ * and prints an English error on failure. Stops recording. */
+bool audio_save_recording(Audio *audio, const char *path);
+
+/* Frees the capture buffer. */
+void audio_stop_recording(Audio *audio);
 
 /* Mutes or unmutes output without changing the emulated sound timer. */
 void audio_set_muted(Audio *audio, bool muted);

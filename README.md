@@ -24,8 +24,11 @@ core can be tested headless.
 - Fullscreen, pause and mute controls; resizable window with integer
   scaling
 - Quality of life: `F4` reset, `Tab` fast-forward, `N` frame step (while
-  paused), `F12` screenshots, `-`/`=` volume, four colour palettes (`F3`)
-  and an optional FPS counter
+  paused), `F12` screenshots, `-`/`=` volume, four colour palettes (`F3`),
+  `F2` CRT overlay and an optional FPS counter
+- Persistent user configuration (`~/.config/chip8/config`), including
+  per-key remapping of the hex keypad
+- Audio capture to WAV (`--record-audio`)
 - Developer tooling: instruction disassembler, `--trace` execution log and
   a headless `--bench` cycle benchmark
 - Game controller support (d-pad or left stick, face buttons and Start)
@@ -75,6 +78,10 @@ make clean
 | `--trace P`   | Write an instruction trace to P (`-` means stdout)        | off |
 | `--bench N`   | Run N cycles headless, print cycles/s and exit            | off |
 | `--palette N` | Palette: `white`, `green`, `amber` or `blue`              | white |
+| `--crt`       | Draw a CRT scanline overlay                               | off |
+| `--record-audio P` | Write the audio output to a mono 16-bit WAV file     | off |
+| `--config P`  | Read defaults from P (default `~/.config/chip8/config`)   | optional |
+| `--no-config` | Ignore the user config file                               | off |
 | `--no-autopause` | Keep running when the window loses focus              | autopause on |
 | `--rewind N`  | Frames of rewind history kept in memory, 0 disables       | 600 (10 s) |
 | `--help`      | Show usage and exit                                       | — |
@@ -97,6 +104,7 @@ Example:
 | `F4`                 | Reset the machine            |
 | `M`                  | Mute / unmute                |
 | `F3`                 | Cycle colour palette         |
+| `F2`                 | Toggle CRT scanline overlay  |
 | `-` / `=`            | Volume down / up (0–4)       |
 | `F5`                 | Save state                   |
 | `F9`                 | Load state                   |
@@ -115,6 +123,38 @@ palette at runtime and `--palette` picks one at startup; the choice also
 applies to screenshots. `--bench N` runs N cycles without opening a window
 and prints the emulated speed, which is handy when changing the core.
 `--no-autopause` disables the default pause when the window loses focus.
+`F2` or `--crt` adds a scanline overlay. `--record-audio FILE` captures
+everything the sound output produces (the 440 Hz buzzer or XO-CHIP
+patterns) into a mono 16-bit 44.1 kHz WAV when the emulator exits.
+
+### Configuration
+
+Defaults can live in `$XDG_CONFIG_HOME/chip8/config` (or
+`~/.config/chip8/config`). The file uses `key = value` lines and `#`
+comments:
+
+```ini
+cycles = 12
+scale = 8
+palette = green
+volume = 3
+autopause = true
+rewind = 300
+schip = false
+xo = false
+# quirk overrides: vblank, mem_inc, logic_vf, shift_vy, jump_v0
+vblank = true
+jump_v0 = true
+# SDL scancode names for the 16 hex keys
+key0 = X
+keya = Z
+```
+
+Known keys: `cycles`, `scale`, `palette`, `volume`, `autopause`, `fps`,
+`schip`, `xo`, `rewind`, `vblank`, `mem_inc`, `logic_vf`, `shift_vy`,
+`jump_v0` and `key0`..`keyf`. Command-line flags override the file;
+`--no-config` ignores it and `--config PATH` reads a different file.
+Bad values and unknown keys print a warning and keep the default.
 
 ### Game controller
 
@@ -276,8 +316,10 @@ handling, dedup, 12-bit PC wrap, ROM loading), `tests/test_extensions.c`
 instructions and plane behaviour), `tests/test_disasm.c` (every opcode
 family plus the XO double-wide form), `tests/test_state.c` (save-state
 roundtrip and corrupt-file rejection, rewind ring buffer),
-`tests/test_input.c` (keyboard shortcut mapping) and
-`tests/test_catch.c` (plays CATCH end to end). If the Timendus suite is
+`tests/test_input.c` (keyboard shortcut mapping), `tests/test_config.c`
+(the user config and key remapping) and
+`tests/test_catch.c` (plays CATCH end to end), plus a WAV header check
+through the real SDL binary. If the Timendus suite is
 available it also runs every test ROM and checks the rendered
 framebuffers for the suite's ok/err markers. Without the suite those
 checks are reported as `SKIP`.

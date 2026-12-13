@@ -9,13 +9,14 @@
 
 #include "audio.h"
 #include "chip8.h"
+#include "config.h"
 #include "disasm.h"
 #include "display.h"
 #include "input.h"
 #include "rewind.h"
 #include "state.h"
 
-#define VERSION "1.5.0"
+#define VERSION "1.6.0"
 #define DEFAULT_CYCLES 10     /* instructions per frame → ~600 Hz */
 #define DEFAULT_SCALE 10      /* 640×320 window */
 #define DEFAULT_REWIND 600    /* frames of history (10 s at 60 fps) */
@@ -37,6 +38,9 @@ typedef struct {
     int bench_cycles;            /* > 0: headless benchmark, then exit */
     const char *palette_name;    /* white/green/amber/blue */
     bool autopause;              /* pause when the window loses focus */
+    int volume;                  /* 0..4 audio output volume */
+    bool crt;                    /* scanline overlay */
+    const char *record_audio_path; /* WAV written when the emulator exits */
     bool help;
     bool version;
     bool no_vblank;
@@ -45,6 +49,35 @@ typedef struct {
     bool no_shift_vy;
     bool jump_vx;
 } Options;
+
+static void default_options(Options *options)
+{
+    *options = (Options){
+        .rom_path = NULL,
+        .cycles = DEFAULT_CYCLES,
+        .scale = DEFAULT_SCALE,
+        .frames = 0,
+        .rewind_frames = DEFAULT_REWIND,
+        .schip = false,
+        .xochip = false,
+        .show_fps = false,
+        .screenshot_path = NULL,
+        .trace_path = NULL,
+        .bench_cycles = 0,
+        .palette_name = NULL,
+        .autopause = true,
+        .volume = 4,
+        .crt = false,
+        .record_audio_path = NULL,
+        .help = false,
+        .version = false,
+        .no_vblank = false,
+        .no_mem_inc = false,
+        .no_logic_vf = false,
+        .no_shift_vy = false,
+        .jump_vx = false,
+    };
+}
 
 static void print_usage(FILE *out, const char *program)
 {
@@ -60,6 +93,10 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  --bench N      run N cycles headless, print the speed and exit\n");
     fprintf(out, "  --palette NAME white, green, amber or blue (default white)\n");
     fprintf(out, "  --no-autopause don't pause when the window loses focus\n");
+    fprintf(out, "  --config P     read defaults from P (default: ~/.config/chip8/config)\n");
+    fprintf(out, "  --no-config    ignore the user config file\n");
+    fprintf(out, "  --crt          draw a CRT scanline overlay\n");
+    fprintf(out, "  --record-audio P write the audio output to a WAV file\n");
     fprintf(out, "  --rewind N     frames of rewind history, 0 disables (default %d)\n", DEFAULT_REWIND);
     fprintf(out, "  --help         show this help and exit\n");
     fprintf(out, "  --version      show the version and exit\n");
@@ -72,7 +109,8 @@ static void print_usage(FILE *out, const char *program)
     fprintf(out, "  Controls: F11 or Alt+Enter fullscreen, Space pause, M mute,\n");
     fprintf(out, "            F5/F9 save/load, Alt+1..9 save slot, Ctrl+1..9 load slot,\n");
     fprintf(out, "            F4 reset, Tab fast-forward, N frame step, F12 screenshot,\n");
-    fprintf(out, "            -/= volume, hold Backspace rewind, Esc quit\n");
+    fprintf(out, "            F2 CRT overlay, F3 palette, -/= volume, hold Backspace rewind,\n");
+    fprintf(out, "            Esc quit\n");
 }
 
 static bool parse_positive_int(const char *flag, const char *text, int min, int max, int *out)
@@ -89,29 +127,6 @@ static bool parse_positive_int(const char *flag, const char *text, int min, int 
 
 static bool parse_arguments(int argc, char **argv, Options *options)
 {
-    *options = (Options){
-        .rom_path = NULL,
-        .cycles = DEFAULT_CYCLES,
-        .scale = DEFAULT_SCALE,
-        .frames = 0,
-        .rewind_frames = DEFAULT_REWIND,
-        .schip = false,
-        .xochip = false,
-        .show_fps = false,
-        .screenshot_path = NULL,
-        .trace_path = NULL,
-        .bench_cycles = 0,
-        .palette_name = NULL,
-        .autopause = true,
-        .help = false,
-        .version = false,
-        .no_vblank = false,
-        .no_mem_inc = false,
-        .no_logic_vf = false,
-        .no_shift_vy = false,
-        .jump_vx = false,
-    };
-
     /* --help/--version win over everything else, even a later bad flag,
      * but a "--" still ends the options (the parser below agrees). */
     for (int i = 1; i < argc; i++) {
@@ -157,6 +172,23 @@ static bool parse_arguments(int argc, char **argv, Options *options)
             options->palette_name = argv[i];
         } else if (!end_of_options && strcmp(argv[i], "--no-autopause") == 0) {
             options->autopause = false;
+        } else if (!end_of_options && strcmp(argv[i], "--no-config") == 0) {
+            /* Consumed by the pre-scan in apply_config(). */
+        } else if (!end_of_options && strcmp(argv[i], "--config") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --config\n");
+                return false;
+            }
+            i++; /* already loaded by apply_config() */
+        } else if (!end_of_options && strcmp(argv[i], "--crt") == 0) {
+            options->crt = true;
+        } else if (!end_of_options && strcmp(argv[i], "--record-audio") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Missing value for --record-audio\n");
+                return false;
+            }
+            i++;
+            options->record_audio_path = argv[i];
         } else if (!end_of_options && strcmp(argv[i], "--bench") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing value for --bench\n");
@@ -242,6 +274,102 @@ static bool parse_arguments(int argc, char **argv, Options *options)
     return true;
 }
 
+/* Loads the user config (unless --no-config) before the CLI is parsed, so
+ * command-line flags override it. An explicit --config file must exist; the
+ * default ~/.config/chip8/config is optional. */
+static bool apply_config(int argc, char **argv, Options *options,
+                         Chip8Config *config)
+{
+    memset(config, 0, sizeof(*config));
+
+    const char *path = NULL;
+    bool required = false;
+    bool disabled = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) {
+            break;
+        }
+        if (strcmp(argv[i], "--no-config") == 0) {
+            disabled = true;
+        } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            path = argv[++i];
+            required = true;
+        }
+    }
+    if (disabled) {
+        return true;
+    }
+    char default_path[512];
+    if (path == NULL) {
+        if (!config_default_path(default_path, sizeof default_path)) {
+            return true;
+        }
+        path = default_path;
+    }
+    if (!config_load(path, config, required)) {
+        return false;
+    }
+
+    if (config->set_cycles) {
+        options->cycles = config->cycles;
+    }
+    if (config->set_scale) {
+        options->scale = config->scale;
+    }
+    if (config->set_palette) {
+        options->palette_name = config->palette;
+    }
+    if (config->set_volume) {
+        options->volume = config->volume;
+    }
+    if (config->set_autopause) {
+        options->autopause = config->autopause;
+    }
+    if (config->set_fps) {
+        options->show_fps = config->show_fps;
+    }
+    if (config->set_schip && config->schip) {
+        options->schip = true;
+    }
+    if (config->set_xochip && config->xochip) {
+        options->xochip = true;
+        options->schip = true;
+    }
+    if (config->set_rewind) {
+        options->rewind_frames = config->rewind_frames;
+    }
+    if (config->set_vblank) {
+        options->no_vblank = !config->vblank;
+    }
+    if (config->set_mem_inc) {
+        options->no_mem_inc = !config->mem_inc;
+    }
+    if (config->set_logic_vf) {
+        options->no_logic_vf = !config->logic_vf;
+    }
+    if (config->set_shift_vy) {
+        options->no_shift_vy = !config->shift_vy;
+    }
+    if (config->set_jump_v0) {
+        options->jump_vx = !config->jump_v0;
+    }
+    return true;
+}
+
+static void apply_keymap(Input *input, const Chip8Config *config)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (int key = 0; key < CHIP8_KEY_COUNT; key++) {
+        if (!config->set_keymap[key]) {
+            continue;
+        }
+        if (!input_set_binding(input, key, config->keymap[key])) {
+            fprintf(stderr, "config: unknown scancode '%s' for key%c\n",
+                    config->keymap[key], hex[key]);
+        }
+    }
+}
+
 /* Builds the window title, e.g. "chip8 | catch.ch8 | 64x32 | paused". */
 static void format_title(char *buffer, size_t size, const char *rom_name,
                          const Chip8 *chip8, bool paused, bool muted,
@@ -310,6 +438,11 @@ int main(int argc, char **argv)
     chip8_init(&chip8);
 
     Options options;
+    Chip8Config config;
+    default_options(&options);
+    if (!apply_config(argc, argv, &options, &config)) {
+        return EXIT_FAILURE;
+    }
     if (!parse_arguments(argc, argv, &options)) {
         print_usage(stderr, argv[0]);
         return EXIT_FAILURE;
@@ -392,6 +525,7 @@ int main(int argc, char **argv)
 
     Input input;
     input_init(&input);
+    apply_keymap(&input, &config);
 
     /* Headless video drivers never own focus: their synthetic gain/loss
      * events must not pause automated runs (--frames, --screenshot). */
@@ -404,7 +538,11 @@ int main(int argc, char **argv)
      * running silently when no device is available. */
     Audio audio;
     audio_init(&audio);
+    audio_set_volume(&audio, options.volume);
     audio_set_pattern_mode(&audio, options.xochip);
+    if (options.record_audio_path != NULL) {
+        audio_start_recording(&audio);
+    }
 
     const char *rom_name = strrchr(options.rom_path, '/');
     const char *backslash = strrchr(options.rom_path, '\\');
@@ -434,7 +572,9 @@ int main(int argc, char **argv)
 
     bool paused = false;
     bool muted = false;
-    int volume = 4;
+    int volume = options.volume;
+    bool crt = options.crt;
+    display_set_crt(&display, crt);
     char status[32] = "";
     int status_frames = 0;
     char title[256] = "";
@@ -491,6 +631,13 @@ int main(int argc, char **argv)
             snprintf(message, sizeof message, "palette: %s",
                      display_palette_name(palette_index));
             set_status(status, sizeof status, &status_frames, message);
+        }
+        if (input.toggle_crt) {
+            input.toggle_crt = false;
+            crt = !crt;
+            display_set_crt(&display, crt);
+            set_status(status, sizeof status, &status_frames,
+                       crt ? "crt on" : "crt off");
         }
         if (input.toggle_fullscreen) {
             display_toggle_fullscreen(&display);
@@ -669,6 +816,10 @@ int main(int argc, char **argv)
         fclose(trace);
     } else if (trace == stdout) {
         fflush(stdout);
+    }
+    if (options.record_audio_path != NULL &&
+        !audio_save_recording(&audio, options.record_audio_path)) {
+        exit_ok = false;
     }
     input_close(&input);
     audio_close(&audio);

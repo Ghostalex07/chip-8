@@ -77,3 +77,11 @@ jobs:
           assert (width, abs(height)) == (128, 64), (width, height)
           print("screenshot ok:", width, "x", abs(height))
           PY
+
+      - name: Config, CRT and WAV smoke test
+        run: |
+          printf 'palette = green\nvolume = 2\ncrt = false\n' > chip8.ini
+          ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+            ./chip8 games/catch.ch8 --config chip8.ini --crt --frames 20 \
+            --record-audio audio.wav --rewind 0
+          python3 tests/check_wav.py audio.wav

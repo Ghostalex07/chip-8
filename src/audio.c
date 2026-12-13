@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <SDL.h>
@@ -9,6 +10,23 @@
 #define TONE_FREQUENCY_HZ 440
 #define SAMPLE_RATE 44100
 #define TONE_VOLUME 0x4000 /* half scale: a square wave at full scale is harsh */
+
+static void capture_samples(Audio *audio, const Uint8 *stream, int len)
+{
+    if (!audio->recording || audio->record_buffer == NULL) {
+        return;
+    }
+    size_t samples = (size_t)len / sizeof(Sint16);
+    const size_t room = audio->record_capacity - audio->record_samples;
+    if (samples > room) {
+        samples = room;
+    }
+    if (samples > 0) {
+        memcpy(audio->record_buffer + audio->record_samples, stream,
+               samples * sizeof(Sint16));
+        audio->record_samples += samples;
+    }
+}
 
 /*
  * Runs on the SDL audio thread. Plays the XO-CHIP pattern buffer when the
@@ -26,6 +44,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
         SDL_memset(stream, 0, (size_t)len);
         audio->phase = 0.0;            /* every beep starts on the same edge */
         audio->pattern_position = 0.0; /* offset resets when the buzzer is off */
+        capture_samples(audio, stream, len);
         return;
     }
 
@@ -49,6 +68,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
                 audio->pattern_position -= 128.0;
             }
         }
+        capture_samples(audio, stream, len);
         return;
     }
 
@@ -60,6 +80,7 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
             audio->phase -= 1.0;
         }
     }
+    capture_samples(audio, stream, len);
 }
 
 bool audio_init(Audio *audio)
@@ -73,6 +94,10 @@ bool audio_init(Audio *audio)
     audio->pitch = 64;
     audio->pattern_position = 0.0;
     memset(audio->pattern, 0, sizeof audio->pattern);
+    audio->recording = false;
+    audio->record_buffer = NULL;
+    audio->record_samples = 0;
+    audio->record_capacity = 0;
     SDL_AtomicSet(&audio->beeping, 0);
 
     SDL_AudioSpec want;
@@ -165,6 +190,88 @@ void audio_set_muted(Audio *audio, bool muted)
     }
 }
 
+bool audio_start_recording(Audio *audio)
+{
+    if (audio->record_buffer != NULL) {
+        audio->recording = true;
+        return true;
+    }
+    /* Ten minutes at 44.1 kHz mono: about 53 MB, a sane upper bound. */
+    const size_t capacity = (size_t)SAMPLE_RATE * 60u * 10u;
+    audio->record_buffer = malloc(capacity * sizeof(Sint16));
+    if (audio->record_buffer == NULL) {
+        fprintf(stderr, "Could not allocate the audio recording buffer\n");
+        return false;
+    }
+    audio->record_capacity = capacity;
+    audio->record_samples = 0;
+    audio->recording = true;
+    return true;
+}
+
+static bool write_bytes(FILE *file, const void *data, size_t size)
+{
+    return fwrite(data, 1, size, file) == size;
+}
+
+static bool write_u16le(FILE *file, uint16_t value)
+{
+    uint8_t bytes[2] = {(uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
+    return write_bytes(file, bytes, sizeof bytes);
+}
+
+static bool write_u32le(FILE *file, uint32_t value)
+{
+    uint8_t bytes[4] = {
+        (uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF),
+        (uint8_t)((value >> 16) & 0xFF), (uint8_t)((value >> 24) & 0xFF),
+    };
+    return write_bytes(file, bytes, sizeof bytes);
+}
+
+bool audio_save_recording(Audio *audio, const char *path)
+{
+    audio->recording = false;
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) {
+        fprintf(stderr, "Could not open WAV file '%s'\n", path);
+        return false;
+    }
+    const uint32_t data_bytes =
+        (uint32_t)(audio->record_samples * sizeof(Sint16));
+    bool ok = write_bytes(file, "RIFF", 4) &&
+              write_u32le(file, 36u + data_bytes) &&
+              write_bytes(file, "WAVE", 4) &&
+              write_bytes(file, "fmt ", 4) &&
+              write_u32le(file, 16) &&        /* PCM header size */
+              write_u16le(file, 1) &&         /* PCM */
+              write_u16le(file, 1) &&         /* mono */
+              write_u32le(file, SAMPLE_RATE) &&
+              write_u32le(file, SAMPLE_RATE * 2u) && /* byte rate */
+              write_u16le(file, 2) &&         /* block align */
+              write_u16le(file, 16) &&        /* bits per sample */
+              write_bytes(file, "data", 4) &&
+              write_u32le(file, data_bytes) &&
+              (data_bytes == 0 ||
+               write_bytes(file, audio->record_buffer, data_bytes));
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        fprintf(stderr, "Could not write WAV file '%s'\n", path);
+    }
+    return ok;
+}
+
+void audio_stop_recording(Audio *audio)
+{
+    audio->recording = false;
+    free(audio->record_buffer);
+    audio->record_buffer = NULL;
+    audio->record_samples = 0;
+    audio->record_capacity = 0;
+}
+
 void audio_close(Audio *audio)
 {
     SDL_AtomicSet(&audio->beeping, 0);
@@ -172,5 +279,6 @@ void audio_close(Audio *audio)
         SDL_CloseAudioDevice(audio->device);
         audio->device = 0;
     }
+    audio_stop_recording(audio);
     audio->initialized = false;
 }

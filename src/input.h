@@ -24,6 +24,7 @@ typedef struct {
     bool reset;                 /* F4 was pressed */
     bool screenshot;            /* F12 was pressed */
     bool cycle_palette;         /* F3 was pressed */
+    bool toggle_crt;            /* F2 was pressed */
     bool focus_lost;            /* the window lost keyboard focus */
     bool had_focus;             /* focus was gained at least once */
     bool step_frame;            /* N was pressed while paused */
@@ -53,5 +54,9 @@ void input_poll(Input *input);
 
 /* Closes the game controller, if any. */
 void input_close(Input *input);
+
+/* Remaps CHIP-8 hex key `hex_key` (0..15) to an SDL scancode name, e.g.
+ * "X", "Space" or "Left". Returns false if the name is unknown. */
+bool input_set_binding(Input *input, int hex_key, const char *scancode_name);
 
 #endif /* INPUT_H */

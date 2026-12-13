@@ -69,15 +69,22 @@ stay SDL-free so it can run headless in test harnesses.
 - Tooling: `src/disasm.c` is SDL-free and returns the instruction size
   (4 for XO `F000 NNNN`); `--trace` uses it before each `chip8_cycle`.
   `--bench` must run before `SDL_Init` so it stays windowless. Palettes
-  live in `display.c` and also colour screenshots. Autopause is ignored
-  on the dummy/offscreen video drivers so `--frames` runs never stall.
+  and the CRT overlay live in `display.c` and also colour screenshots.
+  Autopause is ignored on the dummy/offscreen video drivers so `--frames`
+  runs never stall.
+- `src/config.c` parses `~/.config/chip8/config` before the CLI; every
+  field carries a "set" flag, CLI flags win, and bad values only warn.
+  Key remapping goes through `input_set_binding` with SDL scancode names.
+- `--record-audio` captures the audio callback output in RAM and writes a
+  44.1 kHz mono 16-bit WAV on exit; the buffer is capped at 10 minutes.
 - Verification: `make test` runs the bundled harnesses always
   (`tests/test_errors.c` locks the error conventions, 12-bit PC wrap,
   dedup and ROM-load failures; `tests/test_extensions.c` covers the
   SCHIP opcodes; `tests/test_xochip.c` covers the XO-CHIP opcodes, planes
   and audio pattern state; `tests/test_disasm.c` covers the disassembler;
   `tests/test_state.c` covers save/load and
-  rewind; `tests/test_input.c` covers the keyboard shortcuts) plus
+  rewind; `tests/test_input.c` covers the keyboard shortcuts;
+  `tests/test_config.c` covers the config file) plus
   `tests/test_catch.c`, which plays the bundled game
   (`games/catch.ch8`, assembled from `games/catch.asm` by
   `games/assemble.py` on every run).

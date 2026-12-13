@@ -125,7 +125,21 @@ void display_render(Display *display, const uint8_t *framebuffer)
     }
     SDL_RenderClear(display->renderer);
     SDL_RenderCopy(display->renderer, display->texture, NULL, NULL);
+    if (display->crt) {
+        /* One dark line every other physical row: a cheap scanline effect. */
+        SDL_SetRenderDrawBlendMode(display->renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(display->renderer, 0, 0, 0, 90);
+        for (int y = 1; y < CHIP8_SCREEN_HEIGHT; y += 2) {
+            SDL_Rect line = {0, y, CHIP8_SCREEN_WIDTH, 1};
+            SDL_RenderFillRect(display->renderer, &line);
+        }
+    }
     SDL_RenderPresent(display->renderer);
+}
+
+void display_set_crt(Display *display, bool enabled)
+{
+    display->crt = enabled;
 }
 
 void display_toggle_fullscreen(Display *display)
